@@ -104,8 +104,8 @@ struct ProxiesView: View {
     }
 
     private func toggle(_ group: MihomoProxyGroup) {
-        // Critically damped spring: organic deceleration without overshoot on tall cards.
-        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+        // Near-critically damped spring: organic deceleration without overshoot on tall cards.
+        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.96)) {
             if expandedGroupNames.contains(group.id) {
                 expandedGroupNames.remove(group.id)
             } else if SettingsStore.shared.settings.autoCollapseProxyGroups {
@@ -117,7 +117,7 @@ struct ProxiesView: View {
     }
 
     private func test(_ group: MihomoProxyGroup) {
-        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.96)) {
             if SettingsStore.shared.settings.autoCollapseProxyGroups {
                 expandedGroupNames = [group.id]
             } else {
@@ -250,11 +250,12 @@ private struct ProxyGroupSection: View, Equatable {
     var body: some View {
         sectionContent
             .padding(14)
-            .contentCard(cornerRadius: SurfaceMetrics.sectionCornerRadius, clipContent: false)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
+            .contentCard(cornerRadius: SurfaceMetrics.sectionCornerRadius)
     }
 
     private var sectionContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
                 Button(action: toggleExpansion) {
                     HStack(spacing: 12) {
@@ -327,6 +328,7 @@ private struct ProxyGroupSection: View, Equatable {
                         .equatable()
                     }
                 }
+                .padding(.top, 14)
                 .transition(.opacity)
             }
         }
