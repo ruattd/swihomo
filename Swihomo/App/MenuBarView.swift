@@ -41,7 +41,7 @@ private final class MenuBarLabelImageCache {
 }
 
 struct MenuBarLabelView: View {
-    @ObservedObject var status: MenuBarStatus
+    let status: MenuBarStatus
     @AppSetting(\.menuBarDisplay) private var menuBarDisplay
     @State private var imageCache = MenuBarLabelImageCache()
 
@@ -163,8 +163,8 @@ struct MenuBarLabelView: View {
 }
 
 struct MenuBarContentView: View {
-    @EnvironmentObject private var model: AppModel
-    @ObservedObject var status: MenuBarStatus
+    @Environment(AppModel.self) private var model
+    let status: MenuBarStatus
     @Environment(\.openWindow) private var openWindow
     @AppSetting(\.menuBarDisplay) private var menuBarDisplay
 

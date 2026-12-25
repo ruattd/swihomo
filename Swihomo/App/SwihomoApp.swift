@@ -25,7 +25,7 @@ final class SwihomoAppDelegate: NSObject, NSApplicationDelegate {
 
 @main
 struct SwihomoApp: App {
-    @StateObject private var model = AppModel()
+    @State private var model = AppModel()
     @AppSetting(\.showsMenuBar) private var showsMenuBar
     @AppSetting(\.appLanguage) private var selectedLanguage
 
@@ -38,7 +38,7 @@ struct SwihomoApp: App {
         #if os(macOS)
         Window("Swihomo", id: "main") {
             ContentView()
-                .environmentObject(model)
+                .environment(model)
                 .environment(\.locale, language.locale)
                 .task {
                     await Task.yield()
@@ -49,7 +49,7 @@ struct SwihomoApp: App {
 
         MenuBarExtra(isInserted: $showsMenuBar) {
             MenuBarContentView(status: model.menuBarStatus)
-                .environmentObject(model)
+                .environment(model)
                 .environment(\.locale, language.locale)
         } label: {
             MenuBarLabelView(status: model.menuBarStatus)
@@ -57,7 +57,7 @@ struct SwihomoApp: App {
         #else
         WindowGroup {
             ContentView()
-                .environmentObject(model)
+                .environment(model)
                 .environment(\.locale, language.locale)
                 .task {
                     await model.load()

@@ -1,51 +1,100 @@
-import Combine
 import Foundation
 import NetworkExtension
+import Observation
 import Yams
 
+/// Fine-grained observable state for a single proxy node card so updating one
+/// node's delay or testing flag never invalidates sibling cards or the group list.
+@Observable
 @MainActor
-final class AppModel: ObservableObject {
-    @Published private(set) var snapshot = ClientSnapshot.empty()
-    @Published private(set) var tunnelStatus: NEVPNStatus = .invalid
-    @Published private(set) var proxyGroups: [MihomoProxyGroup] = []
-    @Published private(set) var delays: [String: Int] = [:]
-    @Published private(set) var testingProxyGroupIDs: Set<String> = []
-    @Published private(set) var testingProxyNodeNames: Set<String> = []
-    @Published private(set) var failedDelayTests: [String: DelayTestFailure] = [:]
-    @Published private(set) var logEntries: [LogEntry] = []
-    @Published private(set) var externalResources: [ExternalResource] = []
-    @Published private(set) var updatingExternalResourceIDs: Set<String> = []
-    @Published private(set) var connectionActivities: [MihomoConnectionActivity] = []
-    @Published private(set) var closingConnectionIDs: Set<String> = []
-    @Published private(set) var isClosingAllConnections = false
-    @Published private(set) var isLoading = false
-    @Published var errorMessage: String?
+final class ProxyNodeState {
+    var delay: Int?
+    var failure: DelayTestFailure?
+    var isTesting = false
+}
 
-    let menuBarStatus = MenuBarStatus()
+@Observable
+@MainActor
+final class AppModel {
+    private(set) var snapshot = ClientSnapshot.empty()
+    private(set) var tunnelStatus: NEVPNStatus = .invalid
+    private(set) var proxyGroups: [MihomoProxyGroup] = []
+    private(set) var proxyGroupNames: [String] = []
+    private(set) var proxyGroupRevision: UInt64 = 0
+    private(set) var delaySortRevision: UInt64 = 0
+    private(set) var testingProxyGroupIDs: Set<String> = []
+    private(set) var logEntries: [LogEntry] = []
+    private(set) var logRevision: UInt64 = 0
+    private(set) var logCount: Int = 0
+    private(set) var externalResources: [ExternalResource] = []
+    private(set) var externalResourcesByKind: [(kind: ExternalResourceKind, resources: [ExternalResource])] = []
+    private(set) var updatingExternalResourceIDs: Set<String> = []
+    private(set) var connectionActivities: [MihomoConnectionActivity] = []
+    private(set) var connectionRevision: UInt64 = 0
+    private(set) var closingConnectionIDs: Set<String> = []
+    private(set) var isClosingAllConnections = false
+    private(set) var isLoading = false
+    var errorMessage: String?
 
-    private let profiles = SharedProfileRepository()
-    private var profileSyncObserver: NSObjectProtocol?
-    private let tunnel = TunnelController()
-    private lazy var controller = MihomoControllerClient(tunnel: tunnel)
-    private let screenshotDemoMode: Bool
-    private var logStore: PersistentLogStore?
-    private var demoProfileContents: [UUID: String] = [:]
-    private var demoResourceContents: [String: Data] = [:]
-    private var coreLogPollingTask: Task<Void, Never>?
+    @ObservationIgnored let menuBarStatus = MenuBarStatus()
+
+    @ObservationIgnored private var delays: [String: Int] = [:]
+    @ObservationIgnored private var failedDelayTests: [String: DelayTestFailure] = [:]
+    @ObservationIgnored private var testingProxyNodeNames: Set<String> = []
+    @ObservationIgnored private var proxyNodeStates: [String: ProxyNodeState] = [:]
+    @ObservationIgnored private var connectionActivitiesByID: [String: MihomoConnectionActivity] = [:]
+    @ObservationIgnored private var lastCoreLogCount = 0
+    @ObservationIgnored private var lastCoreLogID: UUID?
+    @ObservationIgnored private var lastDelaySortBump: ContinuousClock.Instant?
+    @ObservationIgnored private var pendingDelaySortBumpTask: Task<Void, Never>?
+
+    private struct ProxyGroupSortKey: Hashable {
+        let revision: UInt64
+        let criterion: ProxyGroupSortCriterion
+        let direction: ProxySortDirection
+    }
+
+    private struct CachedCandidates {
+        let candidates: [String]
+        let delayRevision: UInt64
+        let criterion: ProxyNodeSortCriterion
+        let direction: ProxySortDirection
+        let sorted: [String]
+    }
+
+    private struct ConnectionSortKey: Hashable {
+        let revision: UInt64
+        let criterion: ConnectionSortCriterion
+        let direction: ProxySortDirection
+    }
+
+    @ObservationIgnored private var sortedProxyGroupsCache: [ProxyGroupSortKey: [MihomoProxyGroup]] = [:]
+    @ObservationIgnored private var sortedCandidatesCache: [String: CachedCandidates] = [:]
+    @ObservationIgnored private var sortedConnectionsCache: [ConnectionSortKey: [MihomoConnectionActivity]] = [:]
+
+    @ObservationIgnored private let profiles = SharedProfileRepository()
+    @ObservationIgnored private var profileSyncObserver: NSObjectProtocol?
+    @ObservationIgnored private let tunnel = TunnelController()
+    @ObservationIgnored private lazy var controller = MihomoControllerClient(tunnel: tunnel)
+    @ObservationIgnored private let screenshotDemoMode: Bool
+    @ObservationIgnored private var logStore: PersistentLogStore?
+    @ObservationIgnored private var demoProfileContents: [UUID: String] = [:]
+    @ObservationIgnored private var demoResourceContents: [String: Data] = [:]
+    @ObservationIgnored private var coreLogPollingTask: Task<Void, Never>?
     /// Demo-mode fake tunnel: drips random logs while "connected".
-    private var demoLogTask: Task<Void, Never>?
-    private var connectionPollingTask: Task<Void, Never>?
-    private var trafficStreamTask: Task<Void, Never>?
+    @ObservationIgnored private var demoLogTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionPollingTask: Task<Void, Never>?
+    @ObservationIgnored private var trafficStreamTask: Task<Void, Never>?
     // ContentView opens the Connection detail by default until the user navigates away.
-    private var isConnectionMonitoringEnabled = true
-    private var errorDismissalTask: Task<Void, Never>?
-    private var reconnectProfile: Profile?
-    private var proxyRefreshGeneration = 0
-    private var coreLogRefreshGeneration = 0
-    private var connectionRefreshGeneration = 0
-    private var originalProxyGroupIndices: [String: Int] = [:]
-    private var originalProxyCandidateIndices: [String: [String: Int]] = [:]
-    private var connectionTransferSamples: [String: ConnectionTransferSample] = [:]
+    @ObservationIgnored private var isConnectionMonitoringEnabled = true
+    @ObservationIgnored private var errorDismissalTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectProfile: Profile?
+    @ObservationIgnored private var proxyRefreshGeneration = 0
+    @ObservationIgnored private var coreLogRefreshGeneration = 0
+    @ObservationIgnored private var connectionRefreshGeneration = 0
+    @ObservationIgnored private var originalProxyGroupIndices: [String: Int] = [:]
+    @ObservationIgnored private var originalProxyCandidateIndices: [String: [String: Int]] = [:]
+    @ObservationIgnored private var connectionTransferSamples: [String: ConnectionTransferSample] = [:]
 
     init(demoMode: Bool = ScreenshotDemoMode.isEnabled) {
         screenshotDemoMode = demoMode
@@ -53,11 +102,14 @@ final class AppModel: ObservableObject {
         if demoMode {
             let demo = ScreenshotDemoFixtures.make()
             snapshot = demo.snapshot
-            proxyGroups = demo.proxyGroups
+            setProxyGroups(demo.proxyGroups)
             delays = demo.delays
-            logEntries = demo.logEntries
-            externalResources = demo.externalResources
-            connectionActivities = demo.connectionActivities
+            for (node, delay) in demo.delays {
+                proxyNodeState(for: node).delay = delay
+            }
+            setLogEntries(demo.logEntries)
+            setExternalResources(demo.externalResources)
+            setConnectionActivities(demo.connectionActivities)
             menuBarStatus.update(traffic: MenuBarTraffic(
                 uploadSpeed: demo.trafficUploadSpeed,
                 downloadSpeed: demo.trafficDownloadSpeed,
@@ -107,18 +159,7 @@ final class AppModel: ObservableObject {
                 self?.connectionPollingTask = nil
                 self?.proxyRefreshGeneration += 1
                 self?.connectionRefreshGeneration += 1
-                self?.proxyGroups = []
-                self?.delays = [:]
-                self?.failedDelayTests = [:]
-                self?.testingProxyGroupIDs = []
-                self?.testingProxyNodeNames = []
-                self?.originalProxyGroupIndices = [:]
-                self?.originalProxyCandidateIndices = [:]
-                self?.externalResources = []
-                self?.connectionActivities = []
-                self?.connectionTransferSamples = [:]
-                self?.closingConnectionIDs = []
-                self?.isClosingAllConnections = false
+                self?.resetProxyAndConnectionState()
 
                 if (status == .disconnected || status == .invalid), let profile = self?.reconnectProfile {
                     self?.reconnectProfile = nil
@@ -132,6 +173,7 @@ final class AppModel: ObservableObject {
         coreLogPollingTask?.cancel()
         connectionPollingTask?.cancel()
         trafficStreamTask?.cancel()
+        pendingDelaySortBumpTask?.cancel()
     }
 
     var isConnected: Bool { tunnelStatus == .connected || tunnelStatus == .connecting }
@@ -161,7 +203,9 @@ final class AppModel: ObservableObject {
                 PersistentLogStore(directoryName: "AppLogs")
             }.value
             logStore = store
-            logEntries = store.entries()
+            let entries = store.entries()
+            updateCoreLogCursor(from: entries)
+            setLogEntries(entries)
         }
         isLoading = true
         defer { isLoading = false }
@@ -177,7 +221,9 @@ final class AppModel: ObservableObject {
                     Task { @MainActor in
                         guard let self, !self.screenshotDemoMode,
                               let updated = try? await self.profiles.loadSnapshot() else { return }
-                        self.snapshot = updated
+                        if self.snapshot != updated {
+                            self.snapshot = updated
+                        }
                     }
                 }
             }
@@ -466,11 +512,32 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func proxyNodeState(for node: String) -> ProxyNodeState {
+        if let state = proxyNodeStates[node] {
+            return state
+        }
+        let state = ProxyNodeState()
+        state.delay = delays[node]
+        state.failure = failedDelayTests[node]
+        state.isTesting = testingProxyNodeNames.contains(node)
+        proxyNodeStates[node] = state
+        return state
+    }
+
+    func liveConnectionActivity(id: String) -> MihomoConnectionActivity? {
+        _ = connectionRevision
+        return connectionActivitiesByID[id]
+    }
+
     func reloadProxyGroups(showErrors: Bool = true) async {
         guard !screenshotDemoMode else { return }
         guard tunnelStatus == .connected else {
-            proxyGroups = []
-            delays = [:]
+            if !proxyGroups.isEmpty {
+                setProxyGroups([])
+            }
+            if !delays.isEmpty || !failedDelayTests.isEmpty || !proxyNodeStates.isEmpty {
+                clearDelayState()
+            }
             return
         }
 
@@ -480,10 +547,24 @@ final class AppModel: ObservableObject {
             let groups = try await controller.proxyGroups()
             guard generation == proxyRefreshGeneration else { return }
             recordOriginalProxyOrder(groups)
-            proxyGroups = groups
+            if groups != proxyGroups {
+                setProxyGroups(groups)
+            }
             let candidates = Set(groups.flatMap(\.candidates))
-            delays = delays.filter { candidates.contains($0.key) }
-            failedDelayTests = failedDelayTests.filter { candidates.contains($0.key) }
+            var removedAnyDelay = false
+            let prunedDelays = delays.filter { candidates.contains($0.key) }
+            if prunedDelays.count != delays.count {
+                delays = prunedDelays
+                removedAnyDelay = true
+            }
+            let prunedFailures = failedDelayTests.filter { candidates.contains($0.key) }
+            if prunedFailures.count != failedDelayTests.count {
+                failedDelayTests = prunedFailures
+            }
+            proxyNodeStates = proxyNodeStates.filter { candidates.contains($0.key) }
+            if removedAnyDelay {
+                scheduleDelaySortBump(immediate: true)
+            }
             if showErrors {
                 record(.info, module: "Proxies", "Loaded \(groups.count) proxy groups.")
             }
@@ -499,11 +580,13 @@ final class AppModel: ObservableObject {
             guard let index = proxyGroups.firstIndex(where: { $0.id == group.id }) else { return }
             let current = proxyGroups[index]
             guard current.candidates.contains(node) else { return }
-            proxyGroups[index] = MihomoProxyGroup(
+            var updated = proxyGroups
+            updated[index] = MihomoProxyGroup(
                 name: current.name,
                 selected: node,
                 candidates: current.candidates
             )
+            setProxyGroups(updated)
             return
         }
         await perform(module: "Proxies", "Selected \(node) for \(group.name).") { [self] in
@@ -513,23 +596,42 @@ final class AppModel: ObservableObject {
     }
 
     func testDelay(for node: String) async {
+        await testDelay(for: node, immediateSortBump: true)
+    }
+
+    private func testDelay(for node: String, immediateSortBump: Bool) async {
         if screenshotDemoMode { return }
         guard testingProxyNodeNames.insert(node).inserted else { return }
-        defer { testingProxyNodeNames.remove(node) }
+        let state = proxyNodeState(for: node)
+        if !state.isTesting { state.isTesting = true }
+        defer {
+            testingProxyNodeNames.remove(node)
+            if state.isTesting { state.isTesting = false }
+        }
         failedDelayTests[node] = nil
+        if state.failure != nil { state.failure = nil }
         do {
             // mihomo answers a failed test with 504 (timeout) or 503 (test error) and an
             // optional JSON message; both surface as an in-place failure marker, not a banner.
             if let delay = try await controller.delay(for: node) {
                 delays[node] = delay
+                if state.delay != delay { state.delay = delay }
+                scheduleDelaySortBump(immediate: immediateSortBump)
                 record(.debug, module: "Proxies", "Delay test for \(node): \(delay) ms.")
             } else {
-                delays[node] = nil
+                let hadDelay = delays.removeValue(forKey: node) != nil
+                if state.delay != nil { state.delay = nil }
                 failedDelayTests[node] = .error
+                if state.failure != .error { state.failure = .error }
+                if hadDelay { scheduleDelaySortBump(immediate: immediateSortBump) }
             }
         } catch ClientError.httpFailure(let code) where code == 503 || code == 504 {
-            delays[node] = nil
-            failedDelayTests[node] = code == 504 ? .timeout : .error
+            let hadDelay = delays.removeValue(forKey: node) != nil
+            if state.delay != nil { state.delay = nil }
+            let failure: DelayTestFailure = code == 504 ? .timeout : .error
+            failedDelayTests[node] = failure
+            if state.failure != failure { state.failure = failure }
+            if hadDelay { scheduleDelaySortBump(immediate: immediateSortBump) }
             record(.debug, module: "Proxies", "Delay test for \(node) failed (HTTP \(code)).")
         } catch {
             present(error, module: "Proxies")
@@ -562,11 +664,12 @@ final class AppModel: ObservableObject {
                         running -= 1
                     }
                     taskGroup.addTask { [self] in
-                        await testDelay(for: node)
+                        await testDelay(for: node, immediateSortBump: false)
                     }
                     running += 1
                 }
             }
+            scheduleDelaySortBump(immediate: true)
         } else {
             await testGroupDelay(group)
         }
@@ -579,23 +682,44 @@ final class AppModel: ObservableObject {
     /// surfaced as a uniform error.
     private func testGroupDelay(_ group: MihomoProxyGroup) async {
         testingProxyNodeNames.formUnion(group.candidates)
-        defer { testingProxyNodeNames.subtract(group.candidates) }
+        for node in group.candidates {
+            let state = proxyNodeState(for: node)
+            if !state.isTesting { state.isTesting = true }
+        }
+        defer {
+            testingProxyNodeNames.subtract(group.candidates)
+            for node in group.candidates {
+                if let state = proxyNodeStates[node], state.isTesting {
+                    state.isTesting = false
+                }
+            }
+        }
         do {
             let results = try await controller.groupDelay(for: group.name)
             for node in group.candidates {
+                let state = proxyNodeState(for: node)
                 if let delay = results[node] {
                     delays[node] = delay
                     failedDelayTests[node] = nil
+                    if state.delay != delay { state.delay = delay }
+                    if state.failure != nil { state.failure = nil }
                 } else {
                     delays[node] = nil
                     failedDelayTests[node] = .error
+                    if state.delay != nil { state.delay = nil }
+                    if state.failure != .error { state.failure = .error }
                 }
             }
+            scheduleDelaySortBump(immediate: true)
         } catch ClientError.httpFailure(let code) where code == 503 || code == 504 {
             for node in group.candidates {
+                let state = proxyNodeState(for: node)
                 delays[node] = nil
                 failedDelayTests[node] = .error
+                if state.delay != nil { state.delay = nil }
+                if state.failure != .error { state.failure = .error }
             }
+            scheduleDelaySortBump(immediate: true)
             record(.debug, module: "Proxies", "Group delay test for \(group.name) failed (HTTP \(code)).")
         } catch {
             present(error, module: "Proxies")
@@ -606,7 +730,15 @@ final class AppModel: ObservableObject {
         by criterion: ProxyGroupSortCriterion,
         direction: ProxySortDirection
     ) -> [MihomoProxyGroup] {
-        proxyGroups.sorted { left, right in
+        let key = ProxyGroupSortKey(
+            revision: proxyGroupRevision,
+            criterion: criterion,
+            direction: direction
+        )
+        if let cached = sortedProxyGroupsCache[key] {
+            return cached
+        }
+        let sorted = proxyGroups.sorted { left, right in
             let comparison: ComparisonResult
             switch criterion {
             case .original:
@@ -618,6 +750,8 @@ final class AppModel: ObservableObject {
                 originalGroupIndex(for: left) < originalGroupIndex(for: right)
             })
         }
+        sortedProxyGroupsCache[key] = sorted
+        return sorted
     }
 
     func sortedCandidates(
@@ -625,7 +759,15 @@ final class AppModel: ObservableObject {
         by criterion: ProxyNodeSortCriterion,
         direction: ProxySortDirection
     ) -> [String] {
-        group.candidates.sorted { left, right in
+        let effectiveDelayRevision = criterion == .delay ? delaySortRevision : 0
+        if let cached = sortedCandidatesCache[group.id],
+           cached.delayRevision == effectiveDelayRevision,
+           cached.criterion == criterion,
+           cached.direction == direction,
+           cached.candidates == group.candidates {
+            return cached.sorted
+        }
+        let sorted = group.candidates.sorted { left, right in
             let fallback = {
                 self.originalCandidateIndex(for: left, in: group) < self.originalCandidateIndex(for: right, in: group)
             }
@@ -658,13 +800,29 @@ final class AppModel: ObservableObject {
                 }
             }
         }
+        sortedCandidatesCache[group.id] = CachedCandidates(
+            candidates: group.candidates,
+            delayRevision: effectiveDelayRevision,
+            criterion: criterion,
+            direction: direction,
+            sorted: sorted
+        )
+        return sorted
     }
 
     func sortedConnectionActivities(
         by criterion: ConnectionSortCriterion,
         direction: ProxySortDirection
     ) -> [MihomoConnectionActivity] {
-        connectionActivities.sorted { left, right in
+        let key = ConnectionSortKey(
+            revision: connectionRevision,
+            criterion: criterion,
+            direction: direction
+        )
+        if let cached = sortedConnectionsCache[key] {
+            return cached
+        }
+        let sorted = connectionActivities.sorted { left, right in
             let comparison: ComparisonResult
             switch criterion {
             case .process:
@@ -685,6 +843,8 @@ final class AppModel: ObservableObject {
             }
             return isOrdered(comparison, direction: direction, fallback: { left.id < right.id })
         }
+        sortedConnectionsCache[key] = sorted
+        return sorted
     }
 
     private func connectionSpeedTier(_ speed: Int64) -> Int {
@@ -703,9 +863,9 @@ final class AppModel: ObservableObject {
     func clearLogs(source: LogSource? = nil) async {
         if screenshotDemoMode {
             if let source {
-                logEntries.removeAll { $0.source == source }
+                setLogEntries(logEntries.filter { $0.source != source })
             } else {
-                logEntries = []
+                setLogEntries([])
             }
             return
         }
@@ -726,9 +886,12 @@ final class AppModel: ObservableObject {
                 // real core-side clear runs when the core next starts.
                 hasPendingCoreLogClear = true
             }
+            lastCoreLogCount = 0
+            lastCoreLogID = nil
         }
 
-        logEntries = logStore.clear(source: source)
+        let updated = await logStore.clearAsync(source: source)
+        setLogEntries(updated)
     }
 
 
@@ -787,8 +950,8 @@ final class AppModel: ObservableObject {
 
     func closeConnection(id: String) async -> Bool {
         if screenshotDemoMode {
-            guard connectionActivities.contains(where: { $0.id == id }) else { return false }
-            connectionActivities.removeAll { $0.id == id }
+            guard connectionActivitiesByID[id] != nil else { return false }
+            setConnectionActivities(connectionActivities.filter { $0.id != id })
             return true
         }
         guard tunnelStatus == .connected else {
@@ -800,7 +963,7 @@ final class AppModel: ObservableObject {
 
         do {
             try await controller.closeConnection(id: id)
-            connectionActivities.removeAll { $0.id == id }
+            setConnectionActivities(connectionActivities.filter { $0.id != id })
             connectionTransferSamples[id] = nil
             record(.info, module: "Connections", "Closed connection \(id).")
             return true
@@ -812,7 +975,7 @@ final class AppModel: ObservableObject {
 
     func closeAllConnections() async {
         if screenshotDemoMode {
-            connectionActivities = []
+            setConnectionActivities([])
             return
         }
         guard tunnelStatus == .connected else {
@@ -825,7 +988,7 @@ final class AppModel: ObservableObject {
 
         do {
             try await controller.closeAllConnections()
-            connectionActivities = []
+            setConnectionActivities([])
             connectionTransferSamples = [:]
             record(.info, module: "Connections", "Closed all connections.")
         } catch {
@@ -911,12 +1074,15 @@ final class AppModel: ObservableObject {
         do {
             let coreLogs = try await tunnel.coreLogs()
             guard generation == coreLogRefreshGeneration else { return }
-            // Assigning @Published logEntries invalidates every mounted observer (LogsView stays cached), so unchanged polls must not publish.
-            let existing = logEntries.filter { $0.source == .core }
-            if coreLogs.count == existing.count && coreLogs.last?.id == existing.last?.id {
+            // Skip unchanged polls in O(1) without scanning all log entries.
+            if coreLogs.count == lastCoreLogCount && coreLogs.last?.id == lastCoreLogID {
                 return
             }
-            logEntries = logStore.replace(source: .core, with: coreLogs)
+            lastCoreLogCount = coreLogs.count
+            lastCoreLogID = coreLogs.last?.id
+            let updated = await logStore.replaceAsync(source: .core, with: coreLogs)
+            guard generation == coreLogRefreshGeneration else { return }
+            setLogEntries(updated)
         } catch where showErrors {
             present(error, module: "Logs")
         } catch {
@@ -926,6 +1092,7 @@ final class AppModel: ObservableObject {
 
     private func updateConnectionActivities(_ connections: [MihomoConnection], at timestamp: Date) {
         var latestSamples: [String: ConnectionTransferSample] = [:]
+        latestSamples.reserveCapacity(connections.count)
         let activities = connections.map { connection in
             let previous = connectionTransferSamples[connection.id]
             let elapsed = timestamp.timeIntervalSince(previous?.timestamp ?? timestamp)
@@ -955,10 +1122,9 @@ final class AppModel: ObservableObject {
             )
         }
         connectionTransferSamples = latestSamples
-        // Skip the publish when nothing moved — idle connections produce identical
-        // snapshots every poll, and every publish re-renders the whole page.
+        // Skip the update when nothing moved — idle connections produce identical snapshots.
         guard activities != connectionActivities else { return }
-        connectionActivities = activities
+        setConnectionActivities(activities)
     }
 
     private func reloadProxyGroupOrder(showErrors: Bool) async {
@@ -979,13 +1145,15 @@ final class AppModel: ObservableObject {
     private func reloadExternalResources(showErrors: Bool) async {
         guard !screenshotDemoMode else { return }
         guard tunnelStatus == .connected else {
-            externalResources = []
+            if !externalResources.isEmpty {
+                setExternalResources([])
+            }
             return
         }
         do {
             let resources = try await tunnel.externalResources()
             let providerDetails = (try? await controller.externalResourceDetails()) ?? [:]
-            externalResources = resources.map { resource in
+            let updated = resources.map { resource in
                 var resource = resource
                 if let details = providerDetails[resource.id] {
                     resource.updatedAt = details.updatedAt
@@ -1000,12 +1168,108 @@ final class AppModel: ObservableObject {
                 }
                 return resource
             }
+            if updated != externalResources {
+                setExternalResources(updated)
+            }
             record(.debug, module: "Resources", "Loaded \(externalResources.count) external resources.")
         } catch where showErrors {
             present(error, module: "Resources")
         } catch {
             // A pre-IPC extension cannot return external resources until it is reconnected.
         }
+    }
+
+    private func setProxyGroups(_ groups: [MihomoProxyGroup]) {
+        proxyGroups = groups
+        let names = groups.map(\.name)
+        if names != proxyGroupNames {
+            proxyGroupNames = names
+        }
+        proxyGroupRevision &+= 1
+        sortedProxyGroupsCache.removeAll(keepingCapacity: true)
+    }
+
+    private func setExternalResources(_ resources: [ExternalResource]) {
+        externalResources = resources
+        externalResourcesByKind = ExternalResourceKind.allCases.compactMap { kind in
+            let items = resources.filter { $0.kind == kind }
+            return items.isEmpty ? nil : (kind: kind, resources: items)
+        }
+    }
+
+    private func setConnectionActivities(_ activities: [MihomoConnectionActivity]) {
+        connectionActivities = activities
+        var map: [String: MihomoConnectionActivity] = [:]
+        map.reserveCapacity(activities.count)
+        for activity in activities {
+            map[activity.id] = activity
+        }
+        connectionActivitiesByID = map
+        connectionRevision &+= 1
+        sortedConnectionsCache.removeAll(keepingCapacity: true)
+    }
+
+    private func setLogEntries(_ entries: [LogEntry]) {
+        logEntries = entries
+        logCount = entries.count
+        logRevision &+= 1
+    }
+
+    private func updateCoreLogCursor(from entries: [LogEntry]) {
+        var count = 0
+        var lastID: UUID?
+        for entry in entries where entry.source == .core {
+            count += 1
+            lastID = entry.id
+        }
+        lastCoreLogCount = count
+        lastCoreLogID = lastID
+    }
+
+    private func clearDelayState() {
+        delays = [:]
+        failedDelayTests = [:]
+        testingProxyNodeNames = []
+        proxyNodeStates = [:]
+        sortedCandidatesCache.removeAll(keepingCapacity: true)
+        scheduleDelaySortBump(immediate: true)
+    }
+
+    private func resetProxyAndConnectionState() {
+        setProxyGroups([])
+        clearDelayState()
+        testingProxyGroupIDs = []
+        originalProxyGroupIndices = [:]
+        originalProxyCandidateIndices = [:]
+        setExternalResources([])
+        setConnectionActivities([])
+        connectionTransferSamples = [:]
+        closingConnectionIDs = []
+        isClosingAllConnections = false
+    }
+
+    private func scheduleDelaySortBump(immediate: Bool) {
+        if immediate {
+            pendingDelaySortBumpTask?.cancel()
+            pendingDelaySortBumpTask = nil
+            delaySortRevision &+= 1
+            lastDelaySortBump = .now
+            return
+        }
+        let now = ContinuousClock.now
+        if let last = lastDelaySortBump, now - last < .milliseconds(250) {
+            guard pendingDelaySortBumpTask == nil else { return }
+            pendingDelaySortBumpTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled, let self else { return }
+                self.pendingDelaySortBumpTask = nil
+                self.delaySortRevision &+= 1
+                self.lastDelaySortBump = .now
+            }
+            return
+        }
+        delaySortRevision &+= 1
+        lastDelaySortBump = now
     }
 
     private func startCoreLogPolling() {
@@ -1151,7 +1415,7 @@ final class AppModel: ObservableObject {
         let appLogLevel = SettingsStore.shared.settings.appLogLevel
         guard appLogLevel.includes(level) else { return }
         guard let logStore else { return }
-        logEntries = logStore.append(source: .app, module: module, level: level, message: message)
+        setLogEntries(logStore.append(source: .app, module: module, level: level, message: message))
     }
 
     // MARK: - Screenshot demo tunnel
@@ -1186,6 +1450,8 @@ final class AppModel: ObservableObject {
         if logEntries.count > 500 {
             logEntries.removeFirst(logEntries.count - 500)
         }
+        logCount = logEntries.count
+        logRevision &+= 1
     }
 
     private func detailedError(_ error: Error, message: String) -> String {
@@ -1523,9 +1789,10 @@ struct MenuBarTraffic: Equatable {
 
 /// Holds only the traffic values the menu bar shows, so its label and menu
 /// content do not re-render on unrelated `AppModel` changes.
+@Observable
 @MainActor
-final class MenuBarStatus: ObservableObject {
-    @Published private(set) var traffic = MenuBarTraffic()
+final class MenuBarStatus {
+    private(set) var traffic = MenuBarTraffic()
 
     func update(traffic: MenuBarTraffic) {
         guard self.traffic != traffic else { return }

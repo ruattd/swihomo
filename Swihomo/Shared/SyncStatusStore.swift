@@ -1,11 +1,13 @@
 import Foundation
+import Observation
 
 /// The most recent iCloud sync event per source, shown on the sync settings
 /// page with its timestamp. The settings controller (KVS side) and the
 /// profile engine (CloudKit side) each own a slot so neither masks the
 /// other. Transient by design: not persisted across launches.
+@Observable
 @MainActor
-final class SyncStatusStore: ObservableObject {
+final class SyncStatusStore {
     static let shared = SyncStatusStore()
 
     /// Which sync pipeline produced an event.
@@ -22,8 +24,8 @@ final class SyncStatusStore: ObservableObject {
         let isError: Bool
     }
 
-    @Published private(set) var preferencesEvent: Event?
-    @Published private(set) var profilesEvent: Event?
+    private(set) var preferencesEvent: Event?
+    private(set) var profilesEvent: Event?
 
     private init() {}
 

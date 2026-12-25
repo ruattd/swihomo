@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import os.log
 
 /// Bridges the syncable subset of `Settings` to iCloud's ubiquitous key-value
@@ -13,8 +14,9 @@ import os.log
 ///   on. Turning a switch off never deletes remote data.
 /// - KVS resolves conflicts last-writer-wins per key server-side, so inbound
 ///   values are simply applied; no local merge is needed.
+@Observable
 @MainActor
-final class SettingsSyncController: ObservableObject {
+final class SettingsSyncController {
     static let shared = SettingsSyncController()
 
     /// How the user wants an enable-time conflict between the cloud copy and
@@ -30,7 +32,7 @@ final class SettingsSyncController: ObservableObject {
 
     /// True while an enable-time conflict waits for the user's choice on the
     /// sync settings page. All sync activity is held in the meantime.
-    @Published private(set) var pendingEnableConflict = false
+    private(set) var pendingEnableConflict = false
 
     private enum KVSKey {
         static let configProfiles = "sync.config.profiles"
@@ -119,19 +121,19 @@ final class SettingsSyncController: ObservableObject {
         .int(.experimental, "delayTestMaxConcurrency", \.delayTestMaxConcurrency, range: 1...32),
     ]
 
-    private let logger = Logger(
+    @ObservationIgnored private let logger = Logger(
         subsystem: Bundle.main.bundleIdentifier ?? "com.swihomo.client",
         category: "SettingsSync"
     )
-    private let keyValueStore = NSUbiquitousKeyValueStore.default
-    private var settingsStore: SettingsStore?
-    private var externalChangeObserver: NSObjectProtocol?
-    private var isApplyingRemoteChanges = false
-    private var isStarted = false
+    @ObservationIgnored private let keyValueStore = NSUbiquitousKeyValueStore.default
+    @ObservationIgnored private var settingsStore: SettingsStore?
+    @ObservationIgnored private var externalChangeObserver: NSObjectProtocol?
+    @ObservationIgnored private var isApplyingRemoteChanges = false
+    @ObservationIgnored private var isStarted = false
     /// Set when the user performed a sync action this session. KVS discards
     /// writes made before the first iCloud download, so an InitialSyncChange
     /// arriving on an empty remote store re-publishes them once.
-    private var didPushFromUserAction = false
+    @ObservationIgnored private var didPushFromUserAction = false
 
     private init() {}
 

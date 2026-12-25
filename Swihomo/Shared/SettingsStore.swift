@@ -1,6 +1,6 @@
-import Combine
 import Darwin
 import Foundation
+import Observation
 import SwiftUI
 import os.log
 
@@ -492,26 +492,20 @@ private final class SettingsPersistence: @unchecked Sendable {
 }
 
 @MainActor
-final class SettingsStore: ObservableObject {
+final class SettingsStore: Observable {
     static let shared = SettingsStore()
 
-    // Manual publisher + equality gate: SwiftUI writes scene bindings (e.g.
-    // MenuBarExtra isInserted) back during graph updates even when the value is
-    // unchanged. Re-emitting objectWillChange for such no-op writes re-invalidates
-    // every observer and loops AttributeGraph forever, so only real changes publish
-    // and persist.
-    let objectWillChange = ObservableObjectPublisher()
+    private let observationRegistrar = ObservationRegistrar()
+    private var storage: Settings
 
     var settings: Settings {
-        didSet {
-            guard settings != oldValue else { return }
-            objectWillChange.send()
-            SettingsSyncController.shared.settingsDidChange(new: settings, old: oldValue)
-            guard let persistence, !persistence.isStorageReadOnly else { return }
-            let snapshot = settings
-            persistenceQueue.async {
-                persistence.persist(snapshot)
-            }
+        get { storage }
+        set {
+            let oldValue = storage
+            guard newValue != oldValue else { return }
+            mutateChangedFields(from: oldValue, to: newValue)
+            SettingsSyncController.shared.settingsDidChange(new: storage, old: oldValue)
+            persistIfWritable()
         }
     }
 
@@ -523,10 +517,10 @@ final class SettingsStore: ObservableObject {
         if ScreenshotDemoMode.isEnabled {
             // Screenshot demo mode is memory-only: fixed defaults with no disk,
             // no lock, and no migration. Writes still update the UI through
-            // objectWillChange but are never persisted.
+            // Observation but are never persisted.
             persistence = nil
             isStorageReadOnly = true
-            settings = Settings()
+            storage = Settings()
             return
         }
 
@@ -534,18 +528,88 @@ final class SettingsStore: ObservableObject {
         let loadResult = persistence.load()
         self.persistence = persistence
         self.isStorageReadOnly = persistence.isStorageReadOnly
-        self.settings = loadResult.settings
+        self.storage = loadResult.settings
         if loadResult.shouldPersist && !persistence.isStorageReadOnly {
             persistence.persist(loadResult.settings)
         }
         SettingsSyncController.shared.start(store: self)
     }
 
-    func binding<V>(_ keyPath: WritableKeyPath<Settings, V>) -> Binding<V> {
+    func value<V>(for keyPath: KeyPath<Settings, V>) -> V {
+        observationRegistrar.access(self, keyPath: (\SettingsStore.storage).appending(path: keyPath))
+        return storage[keyPath: keyPath]
+    }
+
+    func setValue<V: Equatable>(_ newValue: V, for keyPath: WritableKeyPath<Settings, V>) {
+        let oldSettings = storage
+        guard oldSettings[keyPath: keyPath] != newValue else { return }
+        observationRegistrar.withMutation(of: self, keyPath: (\SettingsStore.storage).appending(path: keyPath)) {
+            storage[keyPath: keyPath] = newValue
+        }
+        SettingsSyncController.shared.settingsDidChange(new: storage, old: oldSettings)
+        persistIfWritable()
+    }
+
+    func binding<V: Equatable>(_ keyPath: WritableKeyPath<Settings, V>) -> Binding<V> {
         Binding(
-            get: { self.settings[keyPath: keyPath] },
-            set: { self.settings[keyPath: keyPath] = $0 }
+            get: { self.value(for: keyPath) },
+            set: { self.setValue($0, for: keyPath) }
         )
+    }
+
+    private func persistIfWritable() {
+        guard let persistence, !persistence.isStorageReadOnly else { return }
+        let snapshot = storage
+        persistenceQueue.async {
+            persistence.persist(snapshot)
+        }
+    }
+
+    private func mutateChangedFields(from old: Settings, to new: Settings) {
+        func update<V: Equatable>(_ keyPath: WritableKeyPath<Settings, V>) {
+            guard old[keyPath: keyPath] != new[keyPath: keyPath] else { return }
+            observationRegistrar.withMutation(of: self, keyPath: (\SettingsStore.storage).appending(path: keyPath)) {
+                storage[keyPath: keyPath] = new[keyPath: keyPath]
+            }
+        }
+
+        update(\.appTheme)
+        update(\.appLanguage)
+        update(\.showsMenuBar)
+        update(\.hidesDockIcon)
+        update(\.menuBarDisplay)
+        update(\.connectionSortCriterion)
+        update(\.connectionSortDirection)
+        update(\.subscriptionInfoDisplay)
+        update(\.automaticallyReclaimsMemory)
+        update(\.replaceGeoDatabasesWithRulesets)
+        update(\.realtimeDelayTest)
+        update(\.delayTestMaxConcurrency)
+        update(\.autoCollapseProxyGroups)
+        update(\.appLogLevel)
+        update(\.packetTunnelBypassesPrivateNetworks)
+        update(\.packetTunnelBypassAPNs)
+        update(\.packetTunnelExcludeCellularServices)
+        update(\.packetTunnelIncludeAllNetworks)
+        update(\.packetTunnelBypassCIDRs)
+        update(\.packetTunnelMTU)
+        update(\.packetTunnelCustomDNSServers)
+        update(\.packetTunnelIPv6Enabled)
+        update(\.packetTunnelIPStack)
+        update(\.packetTunnelCongestionController)
+        update(\.proxyGroupSortCriterion)
+        update(\.proxyGroupSortDirection)
+        update(\.proxyNodeSortCriterion)
+        update(\.proxyNodeSortDirection)
+        update(\.pendingCoreLogClear)
+        update(\.iCloudSyncEnabled)
+        update(\.iCloudSyncGeneral)
+        update(\.iCloudSyncSorting)
+        update(\.iCloudSyncNetwork)
+        update(\.iCloudSyncExperimental)
+        update(\.iCloudSyncProfiles)
+        update(\.iCloudSyncOverrides)
+        update(\.geoDataLastUpdated)
     }
 
     private static var storageDirectoryURL: URL {
@@ -563,18 +627,17 @@ final class SettingsStore: ObservableObject {
 
 @MainActor
 @propertyWrapper
-struct AppSetting<Value>: DynamicProperty {
-    @ObservedObject private var store: SettingsStore
+struct AppSetting<Value: Equatable>: DynamicProperty {
+    private let store = SettingsStore.shared
     private let keyPath: WritableKeyPath<Settings, Value>
 
     init(_ keyPath: WritableKeyPath<Settings, Value>) {
         self.keyPath = keyPath
-        self._store = ObservedObject(wrappedValue: SettingsStore.shared)
     }
 
     var wrappedValue: Value {
-        get { store.settings[keyPath: keyPath] }
-        nonmutating set { store.settings[keyPath: keyPath] = newValue }
+        get { store.value(for: keyPath) }
+        nonmutating set { store.setValue(newValue, for: keyPath) }
     }
 
     var projectedValue: Binding<Value> {
