@@ -223,24 +223,25 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         let newFromX: CGFloat = direction == .push ? width : (direction == .pop ? -width / 4 : 0)
         let oldToX: CGFloat = direction == .push ? -width / 4 : (direction == .pop ? width : 0)
 
-        var duration: CFTimeInterval = 0.24
+        var duration: CFTimeInterval = 0.22
         if animate, let layer = newView.layer {
             if direction == .neutral {
-                // Separate transform spring and opacity ease-out so spring physics stay pure.
+                // Keep scale >= 1.0 throughout the transition so the top edge never pulls
+                // below the 52pt titlebar zone and flashes Liquid Glass chrome.
                 let spring = Self.neutralSpring(keyPath: "transform")
-                spring.fromValue = NSValue(caTransform3D: Self.centeredTransform(bounds: view.bounds, scale: 0.985, translateY: -14))
+                spring.fromValue = NSValue(caTransform3D: Self.centeredTransform(bounds: view.bounds, scale: 1.016, translateY: 0))
                 spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
                 layer.add(spring, forKey: "pageTransitionTransform")
 
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = 0
                 fade.toValue = 1
-                fade.duration = 0.24
+                fade.duration = 0.22
                 fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 fade.isRemovedOnCompletion = true
                 layer.add(fade, forKey: "pageTransitionOpacity")
 
-                duration = max(spring.settlingDuration, 0.24)
+                duration = max(spring.settlingDuration, 0.22)
             } else {
                 let slide = Self.flightSpring(keyPath: "transform.translation.x")
                 slide.fromValue = newFromX
@@ -250,7 +251,7 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
 
                 if direction == .pop {
                     let brighten = CABasicAnimation(keyPath: "opacity")
-                    brighten.fromValue = 0.72
+                    brighten.fromValue = 0.86
                     brighten.toValue = 1
                     brighten.duration = 0.26
                     brighten.timingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -268,31 +269,23 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
             oldLayer.removeAnimation(forKey: "pageTransitionTransform")
             oldLayer.removeAnimation(forKey: "pageTransitionOpacity")
             if direction == .neutral {
-                let recede = Self.centeredTransform(bounds: oldView.bounds, scale: 0.988, translateY: 0)
+                // Fade out in place without shrinking away from the titlebar zone.
+                oldLayer.transform = CATransform3DIdentity
                 oldLayer.opacity = 0
-                oldLayer.transform = recede
                 CATransaction.commit()
 
                 let fadeOut = CABasicAnimation(keyPath: "opacity")
                 fadeOut.fromValue = 1
                 fadeOut.toValue = 0
-                fadeOut.duration = 0.20
+                fadeOut.duration = 0.18
                 fadeOut.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 fadeOut.isRemovedOnCompletion = true
                 oldLayer.add(fadeOut, forKey: "pageTransitionOpacity")
-
-                let scaleOut = CABasicAnimation(keyPath: "transform")
-                scaleOut.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
-                scaleOut.toValue = NSValue(caTransform3D: recede)
-                scaleOut.duration = 0.22
-                scaleOut.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                scaleOut.isRemovedOnCompletion = true
-                oldLayer.add(scaleOut, forKey: "pageTransitionTransform")
-                duration = max(duration, 0.22)
+                duration = max(duration, 0.18)
             } else {
                 oldLayer.transform = CATransform3DMakeTranslation(oldToX, 0, 0)
                 if direction == .push {
-                    oldLayer.opacity = 0.72
+                    oldLayer.opacity = 0.86
                 }
                 CATransaction.commit()
 
@@ -304,7 +297,7 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
                 if direction == .push {
                     let dim = CABasicAnimation(keyPath: "opacity")
                     dim.fromValue = 1
-                    dim.toValue = 0.72
+                    dim.toValue = 0.86
                     dim.duration = 0.24
                     dim.timingFunction = CAMediaTimingFunction(name: .easeOut)
                     dim.isRemovedOnCompletion = true
@@ -365,11 +358,12 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         return transform
     }
 
+    // Critically damped (zeta ~1.03) so scale settles monotonically to 1.0 without undershooting.
     private static func neutralSpring(keyPath: String) -> CASpringAnimation {
         let spring = CASpringAnimation(keyPath: keyPath)
         spring.mass = 1
-        spring.stiffness = 240
-        spring.damping = 27
+        spring.stiffness = 256
+        spring.damping = 33
         spring.initialVelocity = 0
         spring.duration = spring.settlingDuration
         spring.isRemovedOnCompletion = true

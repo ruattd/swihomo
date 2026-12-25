@@ -326,6 +326,7 @@ private struct MacDetailColumn: View {
                 drill: nav.connectionDrill
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(PageCanvasBackground())
             // Keep the page extending under the 52pt titlebar zone so the
             // detail column's NSScrollPocket liquid glass stays active.
             .ignoresSafeArea(.container, edges: .top)
@@ -407,7 +408,7 @@ private struct ToolbarSearchField: View {
     let prompt: LocalizedStringKey
     @Binding var text: String
 
-    var body: some View {
+    private var searchRow: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
                 .font(.subheadline)
@@ -425,13 +426,25 @@ private struct ToolbarSearchField: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 5)
-        .frame(width: 210)
-        .background(Color.primary.opacity(0.055), in: Capsule())
-        .overlay {
-            Capsule()
-                .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
+    }
+
+    var body: some View {
+        if #available(macOS 26.0, *) {
+            // macOS 26+ ToolbarItem already wraps the field in a Liquid Glass capsule bezel;
+            // drawing another capsule background/stroke inside creates double top/bottom lines.
+            searchRow
+                .padding(.horizontal, 8)
+                .frame(width: 210)
+        } else {
+            searchRow
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .frame(width: 210)
+                .background(Color.primary.opacity(0.055), in: Capsule())
+                .overlay {
+                    Capsule()
+                        .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
+                }
         }
     }
 }
