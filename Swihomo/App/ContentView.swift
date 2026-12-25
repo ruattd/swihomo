@@ -20,13 +20,13 @@ struct ContentView: View {
     @State private var macNav = MacNavigationState()
     #endif
     #if os(iOS)
-    /// Outer-stack path of the compact tab layout (sections, connection drill-in,
-    /// and editor routes). One typed path, one `for:` destination, no item-based
-    /// destinations anywhere inside — mixing them crashes SwiftUI with
+    /// Per-tab navigation paths for the compact layout (sections, connection
+    /// drill-in, and editor routes). One typed path and one `for:` destination
+    /// per stack — mixing destination styles crashes SwiftUI with
     /// AnyNavigationPath.comparisonTypeMismatch.
-    @State private var compactPath: [CompactRoute] = []
-    /// Selected tab in the compact layout; the outer stack reads its title
-    /// (TabView is opaque to it, so per-page titles can't bubble out).
+    @State private var homePath: [CompactRoute] = []
+    @State private var preferencesPath: [CompactRoute] = []
+    /// Selected tab in the compact layout.
     @State private var compactTab = CompactTab.home
     /// Sidebar-column path on regular width (iPad): the tools drill-in and editor
     /// routes push INSIDE the sidebar column (mirroring macOS) onto its own typed
@@ -85,60 +85,64 @@ struct ContentView: View {
     /// proxies card (it becomes a tab) and preferences/about (tab 3 + its icon).
     private enum CompactTab: Hashable {
         case home, proxies, preferences
-
-        var titleKey: LocalizedStringKey {
-            switch self {
-            // Matches HomeView's iOS title: the app name, not "Home".
-            case .home: "Swihomo"
-            case .proxies: HomeSection.proxies.titleKey
-            case .preferences: HomeSection.preference.titleKey
-            }
-        }
     }
 
-    /// The stack wraps the tabs, so pushes cover the whole tab interface: the
-    /// tab bar rides the standard push transition instead of snapping hidden.
+    /// Standard iOS tab architecture: each tab owns its own NavigationStack so
+    /// large-title collapse, Liquid Glass scroll-edge effects, and per-tab
+    /// toolbars work natively from the first visit without cross-tab state bleed.
     @available(iOS 18.0, *)
     private var compactTabs: some View {
-        NavigationStack(path: $compactPath) {
-            TabView(selection: $compactTab) {
-                Tab("navigation.home", systemImage: "house", value: .home) {
+        TabView(selection: $compactTab) {
+            Tab("navigation.home", systemImage: "house", value: .home) {
+                NavigationStack(path: $homePath) {
                     HomeView()
-                }
-                Tab(HomeSection.proxies.titleKey, systemImage: HomeSection.proxies.icon, value: .proxies) {
-                    ProxiesView()
-                }
-                Tab(HomeSection.preference.titleKey, systemImage: HomeSection.preference.icon, value: .preferences) {
-                    PreferencesView()
-                }
-            }
-            .liquidGlassTabBarBehavior()
-            .navigationTitle(compactTab.titleKey)
-            // The about entry lives on the outer stack's bar: toolbar items on
-            // TabView content don't propagate through the tab boundary either.
-            .toolbar {
-                if compactTab == .preferences {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            compactPath.append(.section(.about))
-                        } label: {
-                            Image(systemName: HomeSection.about.icon)
+                        .navigationDestination(for: CompactRoute.self) { route in
+                            routeDestination(
+                                route,
+                                push: { homePath.append($0) },
+                                pop: { if !homePath.isEmpty { homePath.removeLast() } },
+                                onSelectTool: { homePath.append(.tool($0.id)) }
+                            )
+                            .toolbar(.hidden, for: .tabBar)
                         }
-                    }
                 }
+                // Attached ABOVE the stack: custom environment values set inside
+                // never reach navigationDestination content (probed).
+                .environment(\.pushCompactRoute) { homePath.append($0) }
             }
-            .navigationDestination(for: CompactRoute.self) { route in
-                routeDestination(
-                    route,
-                    push: { compactPath.append($0) },
-                    pop: { compactPath.removeLast() },
-                    onSelectTool: { compactPath.append(.tool($0.id)) }
-                )
+
+            Tab(HomeSection.proxies.titleKey, systemImage: HomeSection.proxies.icon, value: .proxies) {
+                // ProxiesView roots in PageNavigationStack, which creates this tab's
+                // own NavigationStack when pushCompactRoute is nil.
+                ProxiesView()
+            }
+
+            Tab(HomeSection.preference.titleKey, systemImage: HomeSection.preference.icon, value: .preferences) {
+                NavigationStack(path: $preferencesPath) {
+                    PreferencesView()
+                        .toolbar {
+                            ToolbarItem(placement: .topBarTrailing) {
+                                Button {
+                                    preferencesPath.append(.section(.about))
+                                } label: {
+                                    Image(systemName: HomeSection.about.icon)
+                                }
+                            }
+                        }
+                        .navigationDestination(for: CompactRoute.self) { route in
+                            routeDestination(
+                                route,
+                                push: { preferencesPath.append($0) },
+                                pop: { if !preferencesPath.isEmpty { preferencesPath.removeLast() } },
+                                onSelectTool: { preferencesPath.append(.tool($0.id)) }
+                            )
+                            .toolbar(.hidden, for: .tabBar)
+                        }
+                }
+                .environment(\.pushCompactRoute) { preferencesPath.append($0) }
             }
         }
-        // Attached ABOVE the stack: custom environment values set on the TabView
-        // inside never reach navigationDestination content (probed).
-        .environment(\.pushCompactRoute) { compactPath.append($0) }
+        .liquidGlassTabBarBehavior()
         .environment(\.compactTabLayout, true)
     }
 
