@@ -299,6 +299,52 @@ struct InteractivePressButtonStyle: ButtonStyle {
     }
 }
 
+/// Collects sidebar row bounds anchors so one persistent selection pill can
+/// animate symmetrically in both directions without `matchedGeometryEffect` tree-order glitches.
+struct SidebarRowBoundsKey<ID: Hashable>: PreferenceKey {
+    static var defaultValue: [ID: Anchor<CGRect>] { [:] }
+
+    static func reduce(value: inout [ID: Anchor<CGRect>], nextValue: () -> [ID: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+/// Persistent gradient-masked sidebar selection pill whose solid tint color animates smoothly.
+struct SidebarSelectionPill: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let tint: Color
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 10, style: .continuous)
+    }
+
+    var body: some View {
+        shape
+            .fill(tint.opacity(colorScheme == .dark ? 0.34 : 0.22))
+            .mask {
+                LinearGradient(
+                    colors: [.white, .white.opacity(0.42)],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
+            .overlay {
+                shape
+                    .strokeBorder(
+                        tint.opacity(colorScheme == .dark ? 0.52 : 0.36),
+                        lineWidth: 0.9
+                    )
+                    .mask {
+                        LinearGradient(
+                            colors: [.white, .white.opacity(0.32)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    }
+            }
+    }
+}
+
 /// Elevated content card with crisp edge definition, guaranteed continuous corner clipping
 /// when requested, and a soft diffused Light Mode shadow cast only by the rounded-rect primitive.
 private struct SurfaceCardStyle: ViewModifier {

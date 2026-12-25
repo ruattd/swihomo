@@ -162,7 +162,6 @@ struct HomeView: View {
     #endif
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Namespace private var sidebarSelectionNamespace
 
     private var selectedSection: HomeSection? {
         #if os(macOS)
@@ -205,7 +204,21 @@ struct HomeView: View {
                     sidebarDivider
                     sidebarGroup([.preference, .about])
                 }
-                .animation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80), value: selectedSection)
+                .backgroundPreferenceValue(SidebarRowBoundsKey<HomeSection>.self) { anchors in
+                    GeometryReader { proxy in
+                        if let selectedSection, let anchor = anchors[selectedSection] {
+                            let rect = proxy[anchor]
+                            SidebarSelectionPill(tint: selectedSection.selectionTint)
+                                .frame(width: rect.width, height: rect.height)
+                                .offset(x: rect.minX, y: rect.minY)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                    .animation(
+                        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.80),
+                        value: selectedSection
+                    )
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 12)
@@ -228,7 +241,6 @@ struct HomeView: View {
                 SidebarNavRow(
                     section: section,
                     isSelected: selectedSection == section,
-                    selectionNamespace: sidebarSelectionNamespace,
                     action: { navigate(to: section) }
                 )
             }
@@ -437,7 +449,6 @@ private struct SidebarNavRow: View {
     @State private var iconBounceTrigger = 0
     let section: HomeSection
     let isSelected: Bool
-    let selectionNamespace: Namespace.ID
     let action: () -> Void
 
     private var hovered: Bool {
@@ -458,27 +469,6 @@ private struct SidebarNavRow: View {
 
     private var selectionTint: Color {
         section.selectionTint
-    }
-
-    private var selectionFill: LinearGradient {
-        LinearGradient(
-            colors: colorScheme == .dark
-                ? [selectionTint.opacity(0.32), selectionTint.opacity(0.14)]
-                : [selectionTint.opacity(0.20), selectionTint.opacity(0.08)],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
-    }
-
-    private var selectionRim: LinearGradient {
-        LinearGradient(
-            colors: [
-                selectionTint.opacity(colorScheme == .dark ? 0.52 : 0.36),
-                selectionTint.opacity(colorScheme == .dark ? 0.18 : 0.12)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
     }
 
     private var badgeActiveFill: LinearGradient {
@@ -541,6 +531,7 @@ private struct SidebarNavRow: View {
                         }
                     }
                     .scaleEffect(hovered && !isSelected && !reduceMotion ? 1.08 : 1.0)
+                    .animation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.82), value: isSelected)
                     .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.72), value: hovered)
                     .accessibilityHidden(true)
 
@@ -561,18 +552,9 @@ private struct SidebarNavRow: View {
                     .fill(hovered && !isSelected ? Color.primary.opacity(colorScheme == .dark ? 0.085 : 0.055) : Color.clear)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
             }
-            .background {
-                if isSelected {
-                    rowShape
-                        .fill(selectionFill)
-                        .overlay {
-                            rowShape.strokeBorder(selectionRim, lineWidth: 0.9)
-                        }
-                        .matchedGeometryEffect(id: "sidebarActivePill", in: selectionNamespace)
-                }
-            }
         }
         .buttonStyle(InteractivePressButtonStyle(pressedScale: 0.98))
+        .anchorPreference(key: SidebarRowBoundsKey<HomeSection>.self, value: .bounds) { [section: $0] }
         .onChange(of: isSelected) { _, selected in
             if selected && !reduceMotion {
                 iconBounceTrigger += 1
