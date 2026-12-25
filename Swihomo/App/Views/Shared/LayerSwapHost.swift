@@ -33,14 +33,21 @@ enum LayerSwapDirection {
 struct LayerSwapHost<Selection: Hashable, Content: View>: NSViewControllerRepresentable {
     let selection: Selection
     let direction: LayerSwapDirection
+    var shouldCache: (Selection) -> Bool = { _ in true }
+    var usesOpaquePages: Bool = false
     @ViewBuilder let content: (Selection) -> Content
 
     // Hosting controllers do NOT inherit the SwiftUI environment on their own;
-    // capture it whole (EnvironmentObject included) and re-apply per page.
+    // capture it whole and re-apply per page.
     @Environment(\.self) private var environment
 
     func makeNSViewController(context: Context) -> LayerSwapViewController<Selection, Content> {
-        let controller = LayerSwapViewController(selection: selection, content: content)
+        let controller = LayerSwapViewController(
+            selection: selection,
+            shouldCache: shouldCache,
+            usesOpaquePages: usesOpaquePages,
+            content: content
+        )
         controller.environment = environment
         return controller
     }
@@ -65,7 +72,6 @@ struct LayerSwapHost<Selection: Hashable, Content: View>: NSViewControllerRepres
 private struct LayerSwapEnvironmentSnapshot: Equatable {
     let colorScheme: ColorScheme
     let colorSchemeContrast: ColorSchemeContrast
-    let controlActiveState: ControlActiveState
     let locale: Locale
     let calendar: Calendar
     let timeZone: TimeZone
@@ -83,7 +89,6 @@ private struct LayerSwapEnvironmentSnapshot: Equatable {
     init(_ environment: EnvironmentValues) {
         colorScheme = environment.colorScheme
         colorSchemeContrast = environment.colorSchemeContrast
-        controlActiveState = environment.controlActiveState
         locale = environment.locale
         calendar = environment.calendar
         timeZone = environment.timeZone
@@ -106,21 +111,32 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
             // No page has been built yet, so none can hold a stale environment:
             // start the snapshot in sync instead of re-applying once for nothing.
             if pages.isEmpty, let environment {
-                appliedEnvironment = LayerSwapEnvironmentSnapshot(environment)
+                latestEnvironmentSnapshot = LayerSwapEnvironmentSnapshot(environment)
             }
         }
     }
 
     private let content: (Selection) -> Content
+    private let shouldCache: (Selection) -> Bool
+    private let usesOpaquePages: Bool
     private(set) var selection: Selection
     private var pages: [Selection: NSHostingController<AnyView>] = [:]
-    /// Snapshot of the environment last applied to the cached pages.
-    private var appliedEnvironment: LayerSwapEnvironmentSnapshot?
+    /// Latest environment snapshot received from the enclosing SwiftUI graph.
+    private var latestEnvironmentSnapshot: LayerSwapEnvironmentSnapshot?
+    /// Per-page environment snapshot so off-screen cached pages update lazily when revisited.
+    private var appliedEnvironments: [Selection: LayerSwapEnvironmentSnapshot] = [:]
     private weak var currentView: NSView?
     private weak var currentPage: NSHostingController<AnyView>?
 
-    init(selection: Selection, content: @escaping (Selection) -> Content) {
+    init(
+        selection: Selection,
+        shouldCache: @escaping (Selection) -> Bool = { _ in true },
+        usesOpaquePages: Bool = false,
+        content: @escaping (Selection) -> Content
+    ) {
         self.selection = selection
+        self.shouldCache = shouldCache
+        self.usesOpaquePages = usesOpaquePages
         self.content = content
         super.init(nibName: nil, bundle: nil)
     }
@@ -149,6 +165,7 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         guard isViewLoaded else { return }
         guard new != selection || currentView == nil else { return }
         let isInitial = currentView == nil
+        let previousSelection = selection
         selection = new
 
         let page = hostingController(for: new)
@@ -181,14 +198,23 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         currentView = newView
         currentPage = page
 
-        // Reset model values first: a cached page may still carry the end state
-        // of its last exit animation, and without a reset the presentation
-        // layer snaps back to it for one frame when the animation completes.
+        // Reset model values first without implicit AppKit actions so cached
+        // pages never snap back or fight the incoming spring animation.
         if let layer = newView.layer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            layer.removeAnimation(forKey: "pageTransition")
+            layer.removeAnimation(forKey: "pageTransitionTransform")
+            layer.removeAnimation(forKey: "pageTransitionOpacity")
             layer.opacity = 1
             layer.transform = CATransform3DIdentity
             layer.mask = nil
+            CATransaction.commit()
         }
+
+        // Complete initial SwiftUI layout before attaching CAAnimations so
+        // frame 0 of the transition does not hitch on first-visit layout work.
+        newView.layoutSubtreeIfNeeded()
 
         let animate = !isInitial && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         let width = view.bounds.width
@@ -197,68 +223,109 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         let newFromX: CGFloat = direction == .push ? width : (direction == .pop ? -width / 4 : 0)
         let oldToX: CGFloat = direction == .push ? -width / 4 : (direction == .pop ? width : 0)
 
-        var duration: CFTimeInterval = 0.22
+        var duration: CFTimeInterval = 0.24
         if animate, let layer = newView.layer {
             if direction == .neutral {
-                // Neutral keeps the detail column's fade + rise.
+                // Separate transform spring and opacity ease-out so spring physics stay pure.
+                let spring = Self.neutralSpring(keyPath: "transform")
+                spring.fromValue = NSValue(caTransform3D: Self.centeredTransform(bounds: view.bounds, scale: 0.985, translateY: -14))
+                spring.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+                layer.add(spring, forKey: "pageTransitionTransform")
+
                 let fade = CABasicAnimation(keyPath: "opacity")
                 fade.fromValue = 0
                 fade.toValue = 1
-                let rise = CABasicAnimation(keyPath: "transform.translation")
-                rise.fromValue = CGPoint(x: 0, y: 10)
-                rise.toValue = CGPoint.zero
-                let group = CAAnimationGroup()
-                group.animations = [fade, rise]
-                group.duration = duration
-                group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                group.isRemovedOnCompletion = true
-                layer.add(group, forKey: "pageTransition")
+                fade.duration = 0.24
+                fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                fade.isRemovedOnCompletion = true
+                layer.add(fade, forKey: "pageTransitionOpacity")
+
+                duration = max(spring.settlingDuration, 0.24)
             } else {
                 let slide = Self.flightSpring(keyPath: "transform.translation.x")
                 slide.fromValue = newFromX
                 slide.toValue = CGFloat.zero
-                layer.add(slide, forKey: "pageTransition")
+                layer.add(slide, forKey: "pageTransitionTransform")
                 duration = slide.settlingDuration
+
+                if direction == .pop {
+                    let brighten = CABasicAnimation(keyPath: "opacity")
+                    brighten.fromValue = 0.72
+                    brighten.toValue = 1
+                    brighten.duration = 0.26
+                    brighten.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    brighten.isRemovedOnCompletion = true
+                    layer.add(brighten, forKey: "pageTransitionOpacity")
+                }
             }
         }
         if animate, let oldView, oldView !== newView, let oldLayer = oldView.layer {
-            // Model value goes to the END state up front: with the animation
-            // removed on completion, the presentation layer would otherwise
-            // snap back to the model (the pre-animation layout) for one frame
-            // before the view is removed — the visible "flash".
+            // Model value goes to the END state up front without implicit actions:
+            // prevents a one-frame snap-back flash before removal.
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            oldLayer.removeAnimation(forKey: "pageTransition")
+            oldLayer.removeAnimation(forKey: "pageTransitionTransform")
+            oldLayer.removeAnimation(forKey: "pageTransitionOpacity")
             if direction == .neutral {
+                let recede = Self.centeredTransform(bounds: oldView.bounds, scale: 0.988, translateY: 0)
                 oldLayer.opacity = 0
+                oldLayer.transform = recede
+                CATransaction.commit()
+
                 let fadeOut = CABasicAnimation(keyPath: "opacity")
                 fadeOut.fromValue = 1
                 fadeOut.toValue = 0
-                fadeOut.duration = duration
+                fadeOut.duration = 0.20
                 fadeOut.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 fadeOut.isRemovedOnCompletion = true
-                oldLayer.add(fadeOut, forKey: "pageTransition")
+                oldLayer.add(fadeOut, forKey: "pageTransitionOpacity")
+
+                let scaleOut = CABasicAnimation(keyPath: "transform")
+                scaleOut.fromValue = NSValue(caTransform3D: CATransform3DIdentity)
+                scaleOut.toValue = NSValue(caTransform3D: recede)
+                scaleOut.duration = 0.22
+                scaleOut.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                scaleOut.isRemovedOnCompletion = true
+                oldLayer.add(scaleOut, forKey: "pageTransitionTransform")
+                duration = max(duration, 0.22)
             } else {
                 oldLayer.transform = CATransform3DMakeTranslation(oldToX, 0, 0)
+                if direction == .push {
+                    oldLayer.opacity = 0.72
+                }
+                CATransaction.commit()
+
                 let slideOut = Self.flightSpring(keyPath: "transform.translation.x")
                 slideOut.fromValue = CGFloat.zero
                 slideOut.toValue = oldToX
-                oldLayer.add(slideOut, forKey: "pageTransition")
+                oldLayer.add(slideOut, forKey: "pageTransitionTransform")
+
+                if direction == .push {
+                    let dim = CABasicAnimation(keyPath: "opacity")
+                    dim.fromValue = 1
+                    dim.toValue = 0.72
+                    dim.duration = 0.24
+                    dim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                    dim.isRemovedOnCompletion = true
+                    oldLayer.add(dim, forKey: "pageTransitionOpacity")
+                }
+
                 duration = max(duration, slideOut.settlingDuration)
             }
         }
 
         // Mask the UNDERNEATH page to the region the top page has not covered
-        // yet: glass pages are transparent, so without the mask the bottom
-        // page would bleed through the top one mid-flight. The mask springs
-        // with the same parameters as the page slides, so its edge tracks the
-        // top page's leading edge exactly; its position compensates for the
-        // bottom page's own parallax translation.
-        if animate, direction == .push, let oldView, let oldLayer = oldView.layer {
+        // yet: transparent glass pages would bleed through mid-flight without
+        // it. Opaque detail pages skip masking to avoid offscreen alpha passes.
+        if animate, !usesOpaquePages, direction == .push, let oldView, let oldLayer = oldView.layer {
             Self.applyFlightMask(
                 to: oldLayer, height: oldView.bounds.height,
                 fromPosition: 0, fromWidth: width,
                 toPosition: width / 4, toWidth: 0
             )
         }
-        if animate, direction == .pop, let layer = newView.layer {
+        if animate, !usesOpaquePages, direction == .pop, let layer = newView.layer {
             Self.applyFlightMask(
                 to: layer, height: newView.bounds.height,
                 fromPosition: width / 4, fromWidth: 0,
@@ -278,19 +345,43 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
             // Only remove if it hasn't become visible again meanwhile.
             if let oldView, oldView !== newView, oldView !== self.currentView {
                 oldView.removeFromSuperview()
+                if !self.shouldCache(previousSelection),
+                   previousSelection != self.selection,
+                   self.pages[previousSelection]?.view === oldView {
+                    self.pages.removeValue(forKey: previousSelection)
+                    self.appliedEnvironments.removeValue(forKey: previousSelection)
+                }
             }
         }
     }
 
-    // Nearly critically damped (zeta ~0.92): the spring keeps its ease-out
-    // velocity curve, but overshoot stays under half a point — an underdamped
-    // spring would swing the incoming page past its final position and expose
-    // the page beneath along the trailing edge.
+    private static func centeredTransform(bounds: CGRect, scale: CGFloat, translateY: CGFloat) -> CATransform3D {
+        let cx = bounds.width * 0.5
+        let cy = bounds.height * 0.5
+        var transform = CATransform3DIdentity
+        transform = CATransform3DTranslate(transform, cx, cy + translateY, 0)
+        transform = CATransform3DScale(transform, scale, scale, 1)
+        transform = CATransform3DTranslate(transform, -cx, -cy, 0)
+        return transform
+    }
+
+    private static func neutralSpring(keyPath: String) -> CASpringAnimation {
+        let spring = CASpringAnimation(keyPath: keyPath)
+        spring.mass = 1
+        spring.stiffness = 240
+        spring.damping = 27
+        spring.initialVelocity = 0
+        spring.duration = spring.settlingDuration
+        spring.isRemovedOnCompletion = true
+        return spring
+    }
+
+    // Smooth near-critically damped push/pop spring without visible overshoot.
     private static func flightSpring(keyPath: String) -> CASpringAnimation {
         let spring = CASpringAnimation(keyPath: keyPath)
         spring.mass = 1
-        spring.stiffness = 300
-        spring.damping = 32
+        spring.stiffness = 270
+        spring.damping = 30
         spring.initialVelocity = 0
         spring.duration = spring.settlingDuration
         spring.isRemovedOnCompletion = true
@@ -327,27 +418,34 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         mask.add(shrink, forKey: "maskShrink")
     }
 
-    /// Re-applies the current environment to every cached page. Hosting
-    /// controllers do not observe SwiftUI environment changes; without this a
-    /// theme/appearance switch would only reach pages built AFTER the change.
-    /// Reassigning every cached page's root view is only necessary when those
-    /// values actually changed — otherwise this runs on each enclosing body
-    /// evaluation (the traffic poll alone is 1–2 Hz) and re-diffs every visited
-    /// page for nothing.
+    /// Re-applies the current environment lazily: updates the visible page immediately
+    /// when relevant values changed, and brings off-screen cached pages up to date when
+    /// they are revisited.
     func reapplyEnvironment() {
         guard let environment else { return }
         let snapshot = LayerSwapEnvironmentSnapshot(environment)
-        guard snapshot != appliedEnvironment else { return }
-        appliedEnvironment = snapshot
-        for (selection, host) in pages {
-            host.rootView = AnyView(content(selection).environment(\.self, environment))
+        guard snapshot != latestEnvironmentSnapshot else { return }
+        latestEnvironmentSnapshot = snapshot
+        if let currentPage {
+            applyEnvironmentIfNeeded(for: selection, host: currentPage)
         }
+    }
+
+    private func applyEnvironmentIfNeeded(for selection: Selection, host: NSHostingController<AnyView>) {
+        guard let environment else { return }
+        let snapshot = latestEnvironmentSnapshot ?? LayerSwapEnvironmentSnapshot(environment)
+        guard appliedEnvironments[selection] != snapshot else { return }
+        appliedEnvironments[selection] = snapshot
+        host.rootView = AnyView(content(selection).environment(\.self, environment))
     }
 
     // Pages are cached after their first build: revisiting re-attaches the
     // existing view (keeping scroll position and state) instead of rebuilding.
     private func hostingController(for selection: Selection) -> NSHostingController<AnyView> {
-        if let cached = pages[selection] { return cached }
+        if let cached = pages[selection] {
+            applyEnvironmentIfNeeded(for: selection, host: cached)
+            return cached
+        }
         var root = AnyView(content(selection))
         if let environment {
             root = AnyView(root.environment(\.self, environment))
@@ -358,6 +456,7 @@ final class LayerSwapViewController<Selection: Hashable, Content: View>: NSViewC
         host.view.wantsLayer = true
 
         pages[selection] = host
+        appliedEnvironments[selection] = latestEnvironmentSnapshot ?? environment.map(LayerSwapEnvironmentSnapshot.init)
         return host
     }
 }

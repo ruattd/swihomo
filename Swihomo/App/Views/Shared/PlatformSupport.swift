@@ -99,15 +99,24 @@ struct InitialFocusClearer: NSViewRepresentable {
 }
 
 final class InitialFocusClearingView: NSView {
+    private weak var configuredWindow: NSWindow?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        clearFocus()
+        clearFocusIfNeeded()
     }
 
     func clearFocus() {
-        // The initial responder is assigned during window ordering; defer.
-        DispatchQueue.main.async { [weak self] in
-            self?.window?.makeFirstResponder(nil)
+        clearFocusIfNeeded()
+    }
+
+    private func clearFocusIfNeeded() {
+        guard let window, window !== configuredWindow else { return }
+        configuredWindow = window
+        // The initial responder is assigned during window ordering; defer once per window.
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.configuredWindow === window else { return }
+            window.makeFirstResponder(nil)
         }
     }
 }
@@ -123,15 +132,24 @@ struct WindowToolbarBaselineHider: NSViewRepresentable {
 }
 
 final class ToolbarBaselineView: NSView {
+    private weak var configuredWindow: NSWindow?
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        hideToolbarBaseline()
+        hideToolbarBaselineIfNeeded()
     }
 
     func hideToolbarBaseline() {
+        hideToolbarBaselineIfNeeded()
+    }
+
+    private func hideToolbarBaselineIfNeeded() {
+        guard let window, window !== configuredWindow else { return }
+        configuredWindow = window
         // The SwiftUI navigation toolbar is attached after this background view.
-        DispatchQueue.main.async { [weak self] in
-            self?.window?.toolbar?.showsBaselineSeparator = false
+        DispatchQueue.main.async { [weak self, weak window] in
+            guard let self, let window, self.configuredWindow === window else { return }
+            window.toolbar?.showsBaselineSeparator = false
         }
     }
 }

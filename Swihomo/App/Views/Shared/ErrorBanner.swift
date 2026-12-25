@@ -33,12 +33,7 @@ struct ErrorBanner: View {
             .accessibilityLabel("accessibility.dismissError")
         }
         .padding(14)
-        .liquidGlassCard(cornerRadius: SurfaceMetrics.panelCornerRadius)
-        .overlay {
-            RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.panelCornerRadius), style: .continuous)
-                .stroke(Color.red.opacity(0.22), lineWidth: 1)
-        }
-        .shadow(color: .black.opacity(0.14), radius: 16, y: 6)
+        .liquidGlassFloatingBar(tint: .red.opacity(0.14))
         .accessibilityElement(children: .combine)
     }
 }

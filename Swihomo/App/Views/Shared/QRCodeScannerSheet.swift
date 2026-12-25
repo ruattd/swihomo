@@ -40,7 +40,7 @@ struct QRCodeScannerSheet: View {
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 10)
-                            .background(.black.opacity(0.58), in: Capsule())
+                            .liquidGlassCapsule(tint: .black.opacity(0.32))
                             .padding(16)
                     }
                     .frame(maxWidth: 620, minHeight: 320, maxHeight: 520)
@@ -66,14 +66,14 @@ struct QRCodeScannerSheet: View {
                         } label: {
                             Label("profiles.qr.openSettings", systemImage: "gear")
                         }
-                        .liquidGlassButton()
+                        .liquidGlassActionButton()
                     } else if scannerState == .invalidPayload || scannerState == .failed {
                         Button {
                             restartScanner()
                         } label: {
                             Label("profiles.qr.tryAgain", systemImage: "arrow.clockwise")
                         }
-                        .liquidGlassButton(prominent: true)
+                        .liquidGlassActionButton(prominent: true)
                     }
                 }
 
@@ -168,7 +168,7 @@ struct QRCodeScannerSheet: View {
         .padding(.vertical, 34)
         .frame(maxWidth: 540, minHeight: 260)
         .frame(maxWidth: .infinity)
-        .liquidGlassCard(cornerRadius: 28)
+        .contentCard(cornerRadius: 24)
         .accessibilityElement(children: .combine)
     }
 

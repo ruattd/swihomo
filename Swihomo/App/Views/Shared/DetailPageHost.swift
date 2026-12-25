@@ -1,19 +1,23 @@
 #if os(macOS)
 import AppKit
+import Observation
 import SwiftUI
 
 /// Hoisted window chrome for detail pages. Every page declaring its own
 /// .toolbar/.searchable inside a nested hosting controller bridges into the SAME
 /// window toolbar and collides (mixed items, duplicate search field crashes), so
 /// pages register their chrome here and the container owns one stable toolbar.
-final class DetailChrome: ObservableObject {
+@Observable
+@MainActor
+final class DetailChrome {
     struct Entry {
         var toolbar: (() -> AnyView)?
+        var secondaryToolbar: (() -> AnyView)?
         var searchText: Binding<String>?
         var searchPrompt: LocalizedStringKey?
     }
 
-    @Published private(set) var entries: [HomeSection: Entry] = [:]
+    private(set) var entries: [HomeSection: Entry] = [:]
 
     func register(_ section: HomeSection, entry: Entry) {
         entries[section] = entry
@@ -24,10 +28,11 @@ final class DetailChrome: ObservableObject {
 struct ChromeProvider: View {
     let section: HomeSection
     var toolbar: (() -> AnyView)?
+    var secondaryToolbar: (() -> AnyView)?
     var searchText: Binding<String>?
     var searchPrompt: LocalizedStringKey?
 
-    @EnvironmentObject private var chrome: DetailChrome
+    @Environment(DetailChrome.self) private var chrome
 
     var body: some View {
         Color.clear
@@ -36,7 +41,12 @@ struct ChromeProvider: View {
             .onAppear {
                 chrome.register(
                     section,
-                    entry: .init(toolbar: toolbar, searchText: searchText, searchPrompt: searchPrompt)
+                    entry: .init(
+                        toolbar: toolbar,
+                        secondaryToolbar: secondaryToolbar,
+                        searchText: searchText,
+                        searchPrompt: searchPrompt
+                    )
                 )
             }
     }
@@ -46,8 +56,10 @@ struct ChromeProvider: View {
 /// selection) and the detail-column container (swaps page + chrome on it).
 /// Drilling is a container-level page, so the window title/toolbar/search
 /// switch too — an in-place swap inside the connections page cannot do that.
-final class ConnectionDrill: ObservableObject {
-    @Published var activity: MihomoConnectionActivity?
+@Observable
+@MainActor
+final class ConnectionDrill {
+    var activity: MihomoConnectionActivity?
 }
 
 /// Detail-column page identity: a home section, the connection drill-in, or
@@ -62,22 +74,30 @@ enum DetailPage: Hashable {
 /// identity never changes and page swaps animate the backing layers only, so
 /// the window chrome and the enclosing SwiftUI graph are not touched. The
 /// connection drill-in uses the same iOS-style stack push/pop as the tools
-/// sidebar swap.
+/// sidebar swap and is evicted once popped so transient hosts never accumulate.
 struct DetailPageHost: NSViewControllerRepresentable {
     let page: DetailPage
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var chrome: DetailChrome
-    @EnvironmentObject private var drill: ConnectionDrill
+    let model: AppModel
+    let chrome: DetailChrome
+    let drill: ConnectionDrill
     // Hosting controllers do NOT inherit the SwiftUI environment on their own;
-    // capture it whole (EnvironmentObject included) and hand it to the
-    // controller, which re-applies it per page when it changed — without this,
-    // a theme switch never reaches an already-cached page.
+    // capture it whole and hand it to the controller, which re-applies it per
+    // page when it changed — without this, a theme switch never reaches an
+    // already-cached page.
     @Environment(\.self) private var environment
 
     func makeNSViewController(context: Context) -> LayerSwapViewController<DetailPage, AnyView> {
-        let controller = LayerSwapViewController(selection: page) { page in
-            AnyView(pageContent(for: page))
-        }
+        let controller = LayerSwapViewController(
+            selection: page,
+            shouldCache: { page in
+                if case .connectionDetail = page { return false }
+                return true
+            },
+            usesOpaquePages: true,
+            content: { page in
+                AnyView(pageContent(for: page))
+            }
+        )
         controller.environment = environment
         return controller
     }
@@ -115,9 +135,9 @@ struct DetailPageHost: NSViewControllerRepresentable {
             content = AnyView(Tool.detailView(id: id))
         }
         return content
-            .environmentObject(model)
-            .environmentObject(chrome)
-            .environmentObject(drill)
+            .environment(model)
+            .environment(chrome)
+            .environment(drill)
             // The column hosting view inherits the window's 52pt titlebar/
             // toolbar zone as top safe area, which stops page lists from
             // reaching under the toolbar — and no underlap means the

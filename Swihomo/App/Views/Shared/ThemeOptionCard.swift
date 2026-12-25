@@ -1,14 +1,19 @@
 import SwiftUI
 
-struct ThemeOptionCard: View {
+struct ThemeOptionCard: View, Equatable {
     let theme: AppTheme
     let isSelected: Bool
     let select: () -> Void
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.theme == rhs.theme && lhs.isSelected == rhs.isSelected
+    }
+
     var body: some View {
+        let previewRadius = SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.boxCornerRadius, inset: 4)
         Button(action: select) {
             VStack(alignment: .leading, spacing: 12) {
-                preview
+                preview(cornerRadius: previewRadius)
                     .frame(height: 96)
 
                 HStack(alignment: .top, spacing: 8) {
@@ -30,52 +35,91 @@ struct ThemeOptionCard: View {
             }
             .padding(12)
             .frame(minWidth: 144, maxWidth: .infinity, alignment: .leading)
-            .contentShape(RoundedRectangle(cornerRadius: SurfaceMetrics.boxCornerRadius, style: .continuous))
-            .contentCard()
-            .overlay {
-                RoundedRectangle(cornerRadius: SurfaceMetrics.boxCornerRadius, style: .continuous)
-                    .stroke(isSelected ? Color.accentColor : .clear, lineWidth: 2)
-            }
+            .contentShape(RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.boxCornerRadius), style: .continuous))
+            .contentCard(tint: .accentColor, isSelected: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(theme.titleKey) + Text("preferences.appearance.labelSuffix"))
         .accessibilityValue(Text(LocalizedStringKey(isSelected ? "common.selected" : "common.notSelected")))
     }
 
-    private var preview: some View {
+    private func preview(cornerRadius: Double) -> some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: CGFloat(cornerRadius), style: .continuous)
                 .fill(previewBackground)
-
-            VStack(spacing: 7) {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(.cyan)
-                        .frame(width: 14, height: 14)
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(previewText)
-                        .frame(width: 54, height: 7)
-                    Spacer(minLength: 0)
+                .overlay {
+                    RoundedRectangle(cornerRadius: CGFloat(cornerRadius), style: .continuous)
+                        .stroke(Color.primary.opacity(0.08), lineWidth: 0.75)
                 }
 
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(previewCard)
-                    .frame(height: 36)
+            HStack(spacing: 8) {
+                // Miniature single-column Tahoe sidebar with tinted active pill
+                VStack(alignment: .leading, spacing: 4) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(previewSidebarCard)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .strokeBorder(previewGlassHighlight, lineWidth: 0.5)
+                        }
+                        .frame(height: 15)
+                        .padding(.bottom, 2)
+
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.28))
+                        .frame(height: 10)
+
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(previewMutedRow)
+                        .frame(width: 34, height: 8)
+
+                    RoundedRectangle(cornerRadius: 3.5, style: .continuous)
+                        .fill(previewMutedRow)
+                        .frame(width: 28, height: 8)
+
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 44)
+
+                // Miniature detail pane with crisp elevated card
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 4) {
+                        Capsule()
+                            .fill(previewText)
+                            .frame(width: 34, height: 6)
+                        Spacer(minLength: 0)
+                        Capsule()
+                            .fill(Color.accentColor.opacity(0.85))
+                            .frame(width: 14, height: 6)
+                    }
+
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(previewSurfaceCard)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(previewGlassHighlight, lineWidth: 0.6)
+                        }
+                        .frame(maxHeight: .infinity)
+                }
             }
-            .padding(12)
+            .padding(10)
         }
+        .clipShape(RoundedRectangle(cornerRadius: CGFloat(cornerRadius), style: .continuous))
+    }
+
+    private var previewSurfaceCard: Color {
+        theme == .light ? Color.white : Color.white.opacity(0.08)
     }
 
     private var previewBackground: AnyShapeStyle {
         switch theme {
         case .light:
-            AnyShapeStyle(.white)
+            AnyShapeStyle(Color(red: 0.935, green: 0.940, blue: 0.952))
         case .dark:
-            AnyShapeStyle(Color(red: 0.12, green: 0.13, blue: 0.16))
+            AnyShapeStyle(Color(red: 0.115, green: 0.118, blue: 0.130))
         case .system:
             AnyShapeStyle(
                 LinearGradient(
-                    colors: [.white, Color(red: 0.12, green: 0.13, blue: 0.16)],
+                    colors: [Color(red: 0.935, green: 0.940, blue: 0.952), Color(red: 0.115, green: 0.118, blue: 0.130)],
                     startPoint: .leading,
                     endPoint: .trailing
                 )
@@ -84,10 +128,18 @@ struct ThemeOptionCard: View {
     }
 
     private var previewText: Color {
-        theme == .light ? Color.black.opacity(0.7) : .white.opacity(0.8)
+        theme == .light ? Color.black.opacity(0.65) : .white.opacity(0.78)
     }
 
-    private var previewCard: Color {
-        theme == .light ? Color.black.opacity(0.08) : .white.opacity(0.12)
+    private var previewSidebarCard: Color {
+        theme == .light ? Color.white.opacity(0.86) : .white.opacity(0.11)
+    }
+
+    private var previewMutedRow: Color {
+        theme == .light ? Color.black.opacity(0.10) : .white.opacity(0.14)
+    }
+
+    private var previewGlassHighlight: Color {
+        theme == .light ? Color.black.opacity(0.14) : .white.opacity(0.20)
     }
 }
