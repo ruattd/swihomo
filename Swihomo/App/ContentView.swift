@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -17,23 +17,7 @@ struct ContentView: View {
     }
 
     #if os(macOS)
-    // macOS navigates by swapping the detail column; pushing destinations inside
-    // the sidebar column tears down the whole home grid on every page switch.
-    @State private var activeSection: HomeSection = .connection
-    // Tools is the exception: it drills into the sidebar column on purpose (a
-    // NavigationStack inside the sidebar column renders broken inline chrome
-    // — back chevron under the titlebar, title squeezed in between — so the
-    // drill-in is a manual swap with directional transitions). Its sub-pages
-    // are NOT sidebar content though: the selected tool drives the detail
-    // column like any other page.
-    @State private var toolsPresented = false
-    /// Selected tool; drives the detail column while the tools drill-in owns
-    /// the sidebar. Cleared when the drill-in closes or the section changes.
-    @State private var selectedTool: Tool?
-    // One stable window chrome; pages register their toolbar/search content here.
-    @StateObject private var detailChrome = DetailChrome()
-    // Connection drill-in: a container-level page, so the window chrome swaps too.
-    @StateObject private var connectionDrill = ConnectionDrill()
+    @State private var macNav = MacNavigationState()
     #endif
     #if os(iOS)
     /// Outer-stack path of the compact tab layout (sections, connection drill-in,
@@ -65,14 +49,8 @@ struct ContentView: View {
             .background(InitialFocusClearer())
             #endif
             .overlay(alignment: .bottom) {
-                if let error = model.errorMessage {
-                    ErrorBanner(message: error, dismiss: { model.dismissError() })
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
+                ErrorBannerOverlay()
             }
-            .animation(reduceMotion ? nil : .snappy, value: model.errorMessage)
             #if os(macOS)
             .onAppear {
                 DockIconVisibility.update(showsMenuBar: showsMenuBar, hidesDockIcon: hidesDockIcon)
@@ -134,6 +112,7 @@ struct ContentView: View {
                     PreferencesView()
                 }
             }
+            .liquidGlassTabBarBehavior()
             .navigationTitle(compactTab.titleKey)
             // The about entry lives on the outer stack's bar: toolbar items on
             // TabView content don't propagate through the tab boundary either.
@@ -173,13 +152,14 @@ struct ContentView: View {
     @ViewBuilder
     private func routeDestination(
         _ route: CompactRoute,
+        selectedTool: Binding<Tool?>? = nil,
         push: @escaping (CompactRoute) -> Void,
         pop: @escaping () -> Void,
         onSelectTool: @escaping (Tool) -> Void
     ) -> some View {
         switch route {
         case .section(.tools):
-            ToolsView(onSelectTool: onSelectTool)
+            ToolsView(selectedTool: selectedTool, onSelectTool: onSelectTool)
         case .section(let section):
             FeatureDetailView(section: section)
         case .connection(let activity):
@@ -191,7 +171,7 @@ struct ContentView: View {
              .profileOverrideEditor, .qrCodeScanner:
             ProfilesView.editorDestination(route, model: model, push: push, pop: pop)
         case .packetTunnelEditor:
-            PreferencesView.editorDestination(route, model: model, push: push, pop: pop)
+            PreferencesView.editorDestination(route, push: push, pop: pop)
         case .externalResourceEditor:
             ExternalResourcesView.editorDestination(route, model: model, push: push, pop: pop)
         }
@@ -202,20 +182,7 @@ struct ContentView: View {
     private var splitContent: some View {
         NavigationSplitView {
             #if os(macOS)
-            // The tools drill-in swaps the column's content inside a layer
-            // host: the swap animates GPU-side (no SwiftUI re-layout, no
-            // rasterization of the glass grid). Section switches drive the
-            // detail column and must not touch this — the grid would be torn
-            // down on every switch.
-            LayerSwapHost(selection: toolsPresented, direction: toolsPresented ? .push : .pop) { presented in
-                if presented {
-                    ToolsView(onClose: { toolsPresented = false }, onSelectTool: { selectedTool = $0 })
-                } else {
-                    HomeView(activeSection: $activeSection, openTools: { toolsPresented = true })
-                }
-            }
-            .navigationSplitViewColumnWidth(min: 310, ideal: 310, max: 516)
-            .frame(minWidth: 310)
+            MacSidebarColumn(nav: macNav)
             #else
             // iPad mirrors macOS: section taps drive the detail column's
             // selection, while tools pushes INSIDE the sidebar column's own
@@ -226,107 +193,18 @@ struct ContentView: View {
                     .navigationDestination(for: CompactRoute.self) { route in
                         routeDestination(
                             route,
+                            selectedTool: $selectedTool,
                             push: { sidebarPath.append($0) },
                             pop: { sidebarPath.removeLast() },
                             onSelectTool: { selectedTool = $0 }
                         )
                     }
             }
-            .navigationSplitViewColumnWidth(min: 310, ideal: 310, max: 516)
+            .navigationSplitViewColumnWidth(min: 268, ideal: 288, max: 350)
             #endif
         } detail: {
             #if os(macOS)
-            // Imperative page swaps inside a stable container whose identity never
-            // changes. The window chrome (title, toolbar, search) is declared HERE,
-            // once, by the container — pages register their actions via
-            // DetailChrome instead of bridging their own .toolbar/.searchable from
-            // nested hosting controllers (which collided in the shared NSToolbar).
-            // Only the toolbar's *items* swap on page change; the shell persists.
-            // Drilling into a connection swaps the whole chrome: the detail
-            // shows a back button and its own title; the list's menu and search
-            // field leave with the list page.
-            let drilled = connectionDrill.activity
-            let entry = detailChrome.entries[activeSection]
-            NavigationStack {
-                DetailPageHost(page: drilled.map(DetailPage.connectionDetail) ?? selectedTool.map { DetailPage.tool($0.id) } ?? .section(activeSection))
-                    .environmentObject(detailChrome)
-                    .environmentObject(connectionDrill)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // Reference-probed (HEAD): the liquid glass is the detail
-                    // column's own NSScrollPocket, active only when the page's
-                    // scroll view physically extends into the 52pt titlebar zone.
-                    // The representable is laid out below that zone unless the
-                    // safe area is ignored here (titlebar transparency is NOT
-                    // involved — the working build has it off).
-                    .ignoresSafeArea(.container, edges: .top)
-                    .navigationTitle(drilled != nil ? Text("connection.details") : Text(selectedTool?.titleKey ?? activeSection.titleKey))
-                    .toolbar {
-                        if let activity = drilled {
-                            ToolbarItem(placement: .navigation) {
-                                Button {
-                                    connectionDrill.activity = nil
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                }
-                                .help(Text("common.back"))
-                            }
-                            ToolbarItem(placement: .primaryAction) {
-                                Button(role: .destructive) {
-                                    Task {
-                                        if await model.closeConnection(id: activity.id) {
-                                            connectionDrill.activity = nil
-                                        }
-                                    }
-                                } label: {
-                                    Label("common.close", systemImage: "xmark.circle")
-                                }
-                                .disabled(model.closingConnectionIDs.contains(activity.id))
-                            }
-                        } else if selectedTool != nil {
-                            // Tool pages borrow the drill-in chrome: a back
-                            // button that returns the detail column to the
-                            // active section, no toolbar/search content.
-                            ToolbarItem(placement: .navigation) {
-                                Button {
-                                    selectedTool = nil
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                }
-                                .help(Text("common.back"))
-                            }
-                        } else {
-                            if let toolbar = entry?.toolbar {
-                                ToolbarItemGroup(placement: .primaryAction) {
-                                    toolbar()
-                                }
-                            }
-                            // .searchable never attaches through the representable
-                            // boundary (probed: no search item in the toolbar), so the
-                            // search field is an explicit toolbar item instead.
-                            if let searchText = entry?.searchText, let prompt = entry?.searchPrompt {
-                                ToolbarItem(placement: .primaryAction) {
-                                    TextField(prompt, text: searchText)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 200)
-                                }
-                            }
-                        }
-                    }
-            }
-            // Leaving the section exits any drill-in with it; closing the
-            // tools drill-in drops its tool page from the detail column.
-            .onChange(of: activeSection) {
-                connectionDrill.activity = nil
-                selectedTool = nil
-            }
-            .onChange(of: toolsPresented) {
-                if !toolsPresented { selectedTool = nil }
-            }
-            // Monitoring follows the section on macOS: the drill-in keeps the
-            // list's view off-screen, but updates must keep flowing.
-            .task(id: activeSection) {
-                model.setConnectionMonitoringEnabled(activeSection == .connection)
-            }
+            MacDetailColumn(nav: macNav)
             #else
             // Regular width: a selected tool owns the detail column until the
             // sidebar pops out of the tools drill-in or the section changes.
@@ -348,3 +226,213 @@ struct ContentView: View {
         #endif
     }
 }
+
+/// Isolated overlay so error updates never invalidate `ContentView.body`.
+private struct ErrorBannerOverlay: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if let error = model.errorMessage {
+                ErrorBanner(message: error, dismiss: { model.dismissError() })
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduceMotion ? nil : .snappy, value: model.errorMessage)
+    }
+}
+
+#if os(macOS)
+/// Shared macOS split-view navigation state isolating sidebar and detail updates.
+@Observable
+@MainActor
+final class MacNavigationState {
+    // Section switches drive the detail column; tools drills into the sidebar.
+    var activeSection: HomeSection = .connection
+    var toolsPresented = false
+    var selectedTool: Tool?
+    let detailChrome = DetailChrome()
+    let connectionDrill = ConnectionDrill()
+
+    func selectSection(_ section: HomeSection) {
+        activeSection = section
+        connectionDrill.activity = nil
+        selectedTool = nil
+    }
+
+    func openTools() {
+        toolsPresented = true
+    }
+
+    func closeTools() {
+        toolsPresented = false
+        selectedTool = nil
+    }
+}
+
+/// Isolated sidebar column: reads only `nav.toolsPresented` so section switches
+/// never invoke `LayerSwapHost.updateNSViewController`.
+private struct MacSidebarColumn: View {
+    @Environment(AppModel.self) private var model
+    let nav: MacNavigationState
+
+    var body: some View {
+        LayerSwapHost(selection: nav.toolsPresented, direction: nav.toolsPresented ? .push : .pop) { presented in
+            Group {
+                if presented {
+                    ToolsView(
+                        selectedTool: Binding(
+                            get: { nav.selectedTool },
+                            set: { nav.selectedTool = $0 }
+                        ),
+                        onClose: { nav.closeTools() },
+                        onSelectTool: { nav.selectedTool = $0 }
+                    )
+                } else {
+                    HomeView(
+                        activeSection: Binding(
+                            get: { nav.activeSection },
+                            set: { nav.selectSection($0) }
+                        ),
+                        openTools: { nav.openTools() }
+                    )
+                }
+            }
+            .environment(model)
+        }
+        .navigationSplitViewColumnWidth(min: 248, ideal: 268, max: 340)
+        .frame(minWidth: 248)
+    }
+}
+
+/// Isolated detail column owning the stable window chrome and `DetailPageHost`.
+private struct MacDetailColumn: View {
+    @Environment(AppModel.self) private var model
+    let nav: MacNavigationState
+
+    var body: some View {
+        let drilled = nav.connectionDrill.activity
+        let entry = nav.detailChrome.entries[nav.activeSection]
+        NavigationStack {
+            DetailPageHost(
+                page: drilled.map(DetailPage.connectionDetail)
+                    ?? nav.selectedTool.map { DetailPage.tool($0.id) }
+                    ?? .section(nav.activeSection),
+                model: model,
+                chrome: nav.detailChrome,
+                drill: nav.connectionDrill
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Keep the page extending under the 52pt titlebar zone so the
+            // detail column's NSScrollPocket liquid glass stays active.
+            .ignoresSafeArea(.container, edges: .top)
+            .navigationTitle(drilled != nil ? Text("connection.details") : Text(nav.selectedTool?.titleKey ?? nav.activeSection.titleKey))
+            .toolbar {
+                if let activity = drilled {
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            nav.connectionDrill.activity = nil
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .help(Text("common.back"))
+                    }
+                    ToolbarItem(placement: .primaryAction) {
+                        ConnectionDetailCloseButton(activityID: activity.id) {
+                            nav.connectionDrill.activity = nil
+                        }
+                    }
+                } else if nav.selectedTool != nil {
+                    ToolbarItem(placement: .navigation) {
+                        Button {
+                            nav.selectedTool = nil
+                        } label: {
+                            Image(systemName: "chevron.left")
+                        }
+                        .help(Text("common.back"))
+                    }
+                } else {
+                    if let toolbar = entry?.toolbar {
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            toolbar()
+                        }
+                    }
+                    if let secondaryToolbar = entry?.secondaryToolbar {
+                        ToolbarGroupSpacer(placement: .primaryAction)
+                        ToolbarItemGroup(placement: .primaryAction) {
+                            secondaryToolbar()
+                        }
+                    }
+                    if let searchText = entry?.searchText, let prompt = entry?.searchPrompt {
+                        ToolbarGroupSpacer(placement: .primaryAction)
+                        ToolbarItem(placement: .primaryAction) {
+                            ToolbarSearchField(prompt: prompt, text: searchText)
+                        }
+                    }
+                }
+            }
+        }
+        // Monitoring follows the active section on macOS: the drill-in hides
+        // the list view, yet updates must keep flowing.
+        .task(id: nav.activeSection) {
+            model.setConnectionMonitoringEnabled(nav.activeSection == .connection)
+        }
+    }
+}
+
+private struct ConnectionDetailCloseButton: View {
+    @Environment(AppModel.self) private var model
+    let activityID: String
+    let onClosed: () -> Void
+
+    var body: some View {
+        Button(role: .destructive) {
+            Task {
+                if await model.closeConnection(id: activityID) {
+                    onClosed()
+                }
+            }
+        } label: {
+            Label("common.close", systemImage: "xmark.circle")
+        }
+        .disabled(model.closingConnectionIDs.contains(activityID))
+    }
+}
+
+/// Capsule toolbar search field harmonized with macOS 26/27 Liquid Glass chrome.
+private struct ToolbarSearchField: View {
+    let prompt: LocalizedStringKey
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            TextField(prompt, text: $text)
+                .textFieldStyle(.plain)
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .frame(width: 210)
+        .background(Color.primary.opacity(0.055), in: Capsule())
+        .overlay {
+            Capsule()
+                .stroke(Color.primary.opacity(0.09), lineWidth: 0.75)
+        }
+    }
+}
+#endif
