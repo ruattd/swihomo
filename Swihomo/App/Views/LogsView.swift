@@ -64,7 +64,7 @@ private enum LogLevelFilter: String, CaseIterable, Identifiable, Equatable {
 }
 
 struct LogsView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @State private var filter = LogFilter.all
     @State private var levelFilter = LogLevelFilter.all
     @State private var searchText = ""
@@ -75,48 +75,58 @@ struct LogsView: View {
     /// return-to-bottom button); the follower re-arms on the new value.
     @State private var followRequest = 0
 
-    // Body re-evaluates on every AppModel publish (traffic 1/s) because the page stays cached,
-    // so the filter pipeline must not run in body.
-    // model.logEntries is already chronological (PersistentLogStore maintains
-    // ascending order), so display order needs no sort: newest entries append at
-    // the bottom. With no filters active the array assigns directly — it is
-    // copy-on-write, so the common path is O(1).
+    // Body re-evaluates only when local filter state changes; model.logEntries is
+    // already chronological (PersistentLogStore maintains ascending order).
+    // With no filters active the array assigns directly (O(1) COW).
     private func recomputeEntries() {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard filter != .all || levelFilter != .all || !query.isEmpty else {
+        let targetSource = filter == .all ? nil : LogSource(rawValue: filter.rawValue)
+        let targetLevel = levelFilter.level
+        let hasQuery = !query.isEmpty
+        guard targetSource != nil || targetLevel != nil || hasQuery else {
             visibleEntries = model.logEntries
             return
         }
-        visibleEntries = model.logEntries
-            .filter { filter == .all || $0.source.rawValue == filter.rawValue }
-            .filter { levelFilter.level == nil || $0.level == levelFilter.level }
-            .filter { entry in
-                guard !query.isEmpty else { return true }
-                return [entry.module, entry.message, entry.source.displayName, entry.level.displayName]
-                    .joined(separator: " ")
-                    .localizedCaseInsensitiveContains(query)
+        var filtered: [LogEntry] = []
+        filtered.reserveCapacity(min(model.logEntries.count, 256))
+        for entry in model.logEntries {
+            if let targetSource, entry.source != targetSource { continue }
+            if let targetLevel, entry.level != targetLevel { continue }
+            if hasQuery {
+                let matches = entry.module.localizedCaseInsensitiveContains(query)
+                    || entry.message.localizedCaseInsensitiveContains(query)
+                    || entry.source.displayName.localizedCaseInsensitiveContains(query)
+                    || entry.level.displayName.localizedCaseInsensitiveContains(query)
+                if !matches { continue }
             }
+            filtered.append(entry)
+        }
+        visibleEntries = filtered
     }
     var body: some View {
         PageNavigationStack {
             List {
                 ForEach(visibleEntries) { entry in
                     LogEntryRow(entry: entry)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(6)
-                        .contentCard()
+                        .equatable()
+                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 5, leading: 16, bottom: 5, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 4, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 4, trailing: SurfaceMetrics.pageHorizontalPadding))
                 }
                 if !visibleEntries.isEmpty {
                     Text("logs.endOfLog")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 8)
+                        .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
             }
             .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(PageCanvasBackground())
+            .uniformTopScrollEdge()
             // Instant inserts: bursts of appended rows must not animate — a frame
             // animation moves content under the reader and fights the tail follow.
             .transaction { $0.animation = nil }
@@ -144,9 +154,10 @@ struct LogsView: View {
             .background(ChromeProvider(
                 section: .logs,
                 toolbar: {
-                    AnyView(LogsToolbarContent(
-                        filter: $filter,
-                        levelFilter: $levelFilter,
+                    AnyView(LogsFilterMenu(filter: $filter, levelFilter: $levelFilter))
+                },
+                secondaryToolbar: {
+                    AnyView(LogsActionsMenu(
                         showingClearLogsConfirmation: $showingClearLogsConfirmation,
                         onReturnToBottom: { followRequest += 1 }
                     ))
@@ -157,10 +168,12 @@ struct LogsView: View {
             #else
             .searchable(text: $searchText, prompt: "logs.search")
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    LogsToolbarContent(
-                        filter: $filter,
-                        levelFilter: $levelFilter,
+                ToolbarItem(placement: .primaryAction) {
+                    LogsFilterMenu(filter: $filter, levelFilter: $levelFilter)
+                }
+                ToolbarGroupSpacer(placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    LogsActionsMenu(
                         showingClearLogsConfirmation: $showingClearLogsConfirmation,
                         onReturnToBottom: { followRequest += 1 }
                     )
@@ -192,32 +205,61 @@ struct LogsView: View {
                 // left the list scrolled up.
                 followRequest += 1
             }
-            .onChange(of: model.logEntries) { _ in recomputeEntries() }
-            .onChange(of: filter) { _ in recomputeEntries() }
-            .onChange(of: levelFilter) { _ in recomputeEntries() }
-            .onChange(of: searchText) { _ in recomputeEntries() }
+            .onChange(of: model.logRevision) { _, _ in recomputeEntries() }
+            .onChange(of: filter) { _, _ in recomputeEntries() }
+            .onChange(of: levelFilter) { _, _ in recomputeEntries() }
+            .onChange(of: searchText) { _, _ in recomputeEntries() }
         }
     }
 
 }
 
-// Toolbar content for the logs page, rendered by the container on macOS (via
-// ChromeProvider) and in-page on iOS.
-private struct LogsToolbarContent: View {
+private struct LogsFilterMenu: View {
     @Binding var filter: LogFilter
     @Binding var levelFilter: LogLevelFilter
-    @Binding var showingClearLogsConfirmation: Bool
-    let onReturnToBottom: () -> Void
 
     var body: some View {
         Menu {
-            sourceFilterSection
-            levelFilterSection
+            Section("common.source") {
+                ForEach(LogFilter.allCases) { source in
+                    // macOS 27 hides menu item symbol images by default; the checkmark
+                    // glyphs carry selection state, so opt the items back into icons.
+                    Button {
+                        filter = source
+                    } label: {
+                        Label(
+                            source.titleKey,
+                            systemImage: filter == source ? "checkmark" : "circle"
+                        )
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+            }
+            Section("common.level") {
+                ForEach(LogLevelFilter.allCases) { level in
+                    Button {
+                        levelFilter = level
+                    } label: {
+                        Label(
+                            level.titleKey,
+                            systemImage: levelFilter == level ? "checkmark" : "circle"
+                        )
+                    }
+                    .labelStyle(.titleAndIcon)
+                }
+            }
         } label: {
             Label(filter.titleKey, systemImage: "line.3.horizontal.decrease")
                 .font(.subheadline.weight(.medium))
         }
+    }
+}
 
+private struct LogsActionsMenu: View {
+    @Binding var showingClearLogsConfirmation: Bool
+    let onReturnToBottom: () -> Void
+
+    var body: some View {
         Menu {
             Button {
                 onReturnToBottom()
@@ -234,68 +276,72 @@ private struct LogsToolbarContent: View {
         }
         .labelStyle(.titleAndIcon)
     }
+}
 
-    private var sourceFilterSection: some View {
-        Section("common.source") {
-            ForEach(LogFilter.allCases) { source in
-                // macOS 27 hides menu item symbol images by default; the checkmark
-                // glyphs carry selection state, so opt the items back into icons.
-                Button {
-                    filter = source
-                } label: {
-                    Label(
-                        source.titleKey,
-                        systemImage: filter == source ? "checkmark" : "circle"
-                    )
-                }
-                .labelStyle(.titleAndIcon)
-            }
-        }
-    }
+/// Caches formatted HH:mm:ss timestamps keyed by integer Unix second so scrolling
+/// through 1,000 log rows avoids creating Date.FormatStyle formatters per cell.
+@MainActor
+private enum LogTimestampFormatter {
+    private static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
+    private static var cache: [Int64: String] = [:]
 
-    private var levelFilterSection: some View {
-        Section("common.level") {
-            ForEach(LogLevelFilter.allCases) { level in
-                Button {
-                    levelFilter = level
-                } label: {
-                    Label(
-                        level.titleKey,
-                        systemImage: levelFilter == level ? "checkmark" : "circle"
-                    )
-                }
-                .labelStyle(.titleAndIcon)
-            }
+    static func string(for date: Date) -> String {
+        let second = Int64(date.timeIntervalSince1970)
+        if let cached = cache[second] {
+            return cached
         }
+        if cache.count > 1024 {
+            cache.removeAll(keepingCapacity: true)
+        }
+        let formatted = formatter.string(from: date)
+        cache[second] = formatted
+        return formatted
     }
 }
 
-private struct LogEntryRow: View {
+private struct LogEntryRow: View, Equatable {
     let entry: LogEntry
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text(entry.timestamp, format: .dateTime.hour().minute().second())
-                    .font(.caption.monospacedDigit())
+                Text(verbatim: LogTimestampFormatter.string(for: entry.timestamp))
+                    .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
-                Text(LocalizedStringKey(entry.source.localizationKey))
-                    .textCase(.uppercase)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(entry.source == .app ? .blue : .teal)
-                Text("[\(entry.module)]")
-                    .font(.caption2.weight(.bold))
+                StatusPill(
+                    localizedKey: entry.source.localizationKey,
+                    tint: entry.source == .app ? .blue : .teal
+                )
+                .equatable()
+                Text(verbatim: "[\(entry.module)]")
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(LocalizedStringKey(entry.level.localizationKey))
-                    .textCase(.uppercase)
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(levelColor)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                StatusPill(
+                    localizedKey: entry.level.localizationKey,
+                    tint: levelColor
+                )
+                .equatable()
             }
             Text(entry.message)
                 .font(messageFont)
                 .textSelection(.enabled)
         }
-        .padding(.vertical, 2)
+        .padding(.leading, 15)
+        .padding(.trailing, 12)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .leading) {
+            levelColor
+                .opacity(entry.level == .debug ? 0.35 : 0.85)
+                .frame(width: 3)
+        }
+        .contentCard(cornerRadius: SurfaceMetrics.rowCornerRadius)
     }
 
     // callout (16pt) reads oversized for dense console lines on a phone; caption (12pt)
@@ -311,7 +357,7 @@ private struct LogEntryRow: View {
     private var levelColor: Color {
         switch entry.level {
         case .debug: .secondary
-        case .info: .primary
+        case .info: .blue
         case .warning: .orange
         case .error: .red
         }
@@ -356,6 +402,7 @@ private struct LogTailFollower: View {
         }
 
         fileprivate final class FollowerView: UIView {
+            private weak var attachedScrollView: UIScrollView?
             private var offsetObservation: NSKeyValueObservation?
             private var sizeObservation: NSKeyValueObservation?
             private var isAtBottom = true
@@ -379,24 +426,16 @@ private struct LogTailFollower: View {
 
             func attachIfNeeded() {
                 guard sizeObservation == nil, let scrollView = resolveScrollView() else { return }
+                attachedScrollView = scrollView
                 lastContentHeight = scrollView.contentSize.height
                 // Open pinned to the latest entries.
                 scrollView.setContentOffset(Self.bottomOffset(of: scrollView), animated: false)
                 offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] view, _ in
                     guard let self else { return }
-                    // Compare against the smaller of the last-known and
-                    // current content heights: appended rows must not
-                    // clear follow intent (KVO delivers contentOffset and
-                    // contentSize in no guaranteed order), and cleared
-                    // logs must not strand it either.
                     let referenceHeight = min(self.lastContentHeight, view.contentSize.height)
                     self.isAtBottom = Self.offsetIsAtBottom(view, contentHeight: referenceHeight)
                     self.lastContentHeight = view.contentSize.height
                     guard !view.isTracking, !view.isDecelerating, self.isAtBottom else { return }
-                    // Re-assert the bottom while the view rests there; this
-                    // also absorbs appended rows immediately instead of
-                    // waiting for the contentSize observer. Setting the
-                    // offset re-fires this observer and then converges.
                     let bottom = Self.bottomOffset(of: view)
                     if abs(view.contentOffset.y - bottom.y) > 0.5 {
                         view.setContentOffset(bottom, animated: false)
@@ -417,15 +456,13 @@ private struct LogTailFollower: View {
                 guard request != handledFollowRequest else { return }
                 handledFollowRequest = request
                 isAtBottom = true
-                // The scroll view may not exist yet on page entry: stay
-                // pending and retry on updates and content-size changes
-                // instead of consuming the request silently.
                 pendingJump = true
                 jumpIfPossible()
             }
 
             func jumpIfPossible() {
-                guard pendingJump, let scrollView = resolveScrollView() else { return }
+                guard pendingJump, let scrollView = attachedScrollView ?? resolveScrollView() else { return }
+                attachedScrollView = scrollView
                 scrollView.setContentOffset(Self.bottomOffset(of: scrollView), animated: false)
                 pendingJump = false
             }
@@ -473,6 +510,7 @@ private struct LogTailFollower: View {
         }
 
         fileprivate final class FollowerView: NSView {
+            private weak var attachedScrollView: NSScrollView?
             private var offsetObserver: NSObjectProtocol?
             private var frameObserver: NSObjectProtocol?
             private var isAtBottom = true
@@ -504,36 +542,36 @@ private struct LogTailFollower: View {
                 guard frameObserver == nil,
                       let scrollView = resolveScrollView(),
                       let document = scrollView.documentView else { return }
+                attachedScrollView = scrollView
                 lastDocumentHeight = document.frame.height
                 // Open pinned to the latest entries.
                 Self.scrollToBottom(scrollView)
                 let clip = scrollView.contentView
                 clip.postsBoundsChangedNotifications = true
                 offsetObserver = NotificationCenter.default.addObserver(
-                    forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+                    forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
                 ) { [weak self, weak scrollView] _ in
-                    guard let self, let scrollView, let document = scrollView.documentView else { return }
-                    // Evaluate against the smaller of the last-known and
-                    // current document heights: appended rows must not
-                    // clear follow intent (bounds/frame notifications have
-                    // no guaranteed order), and cleared logs must not
-                    // strand it either.
-                    let referenceHeight = min(self.lastDocumentHeight, document.frame.height)
-                    self.isAtBottom = Self.offsetIsAtBottom(scrollView, documentHeight: referenceHeight)
-                    self.lastDocumentHeight = document.frame.height
-                    guard self.isAtBottom else { return }
-                    Self.scrollToBottomIfNeeded(scrollView)
+                    MainActor.assumeIsolated {
+                        guard let self, let scrollView, let document = scrollView.documentView else { return }
+                        let referenceHeight = min(self.lastDocumentHeight, document.frame.height)
+                        self.isAtBottom = Self.offsetIsAtBottom(scrollView, documentHeight: referenceHeight)
+                        self.lastDocumentHeight = document.frame.height
+                        guard self.isAtBottom else { return }
+                        Self.scrollToBottomIfNeeded(scrollView)
+                    }
                 }
                 document.postsFrameChangedNotifications = true
                 frameObserver = NotificationCenter.default.addObserver(
-                    forName: NSView.frameDidChangeNotification, object: document, queue: .main
+                    forName: NSView.frameDidChangeNotification, object: document, queue: nil
                 ) { [weak self, weak scrollView] _ in
-                    guard let self, let scrollView, let document = scrollView.documentView else { return }
-                    self.lastDocumentHeight = document.frame.height
-                    if self.pendingJump {
-                        self.jumpIfPossible()
-                    } else if self.isAtBottom {
-                        Self.scrollToBottom(scrollView)
+                    MainActor.assumeIsolated {
+                        guard let self, let scrollView, let document = scrollView.documentView else { return }
+                        self.lastDocumentHeight = document.frame.height
+                        if self.pendingJump {
+                            self.jumpIfPossible()
+                        } else if self.isAtBottom {
+                            Self.scrollToBottom(scrollView)
+                        }
                     }
                 }
             }
@@ -542,14 +580,13 @@ private struct LogTailFollower: View {
                 guard request != handledFollowRequest else { return }
                 handledFollowRequest = request
                 isAtBottom = true
-                // Retry on updates and document-frame changes if the scroll
-                // view is not in the hierarchy yet on page entry.
                 pendingJump = true
                 jumpIfPossible()
             }
 
             func jumpIfPossible() {
-                guard pendingJump, let scrollView = resolveScrollView() else { return }
+                guard pendingJump, let scrollView = attachedScrollView ?? resolveScrollView() else { return }
+                attachedScrollView = scrollView
                 Self.scrollToBottom(scrollView)
                 pendingJump = false
             }

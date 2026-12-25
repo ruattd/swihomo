@@ -1,15 +1,22 @@
 import SwiftUI
 
 struct ProxiesView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expandedGroupNames: Set<String> = []
+    @State private var frozenGroups: [MihomoProxyGroup]?
     @AppSetting(\.proxyGroupSortCriterion) private var groupSortCriterion
     @AppSetting(\.proxyGroupSortDirection) private var groupSortDirection
     @AppSetting(\.proxyNodeSortCriterion) private var nodeSortCriterion
     @AppSetting(\.proxyNodeSortDirection) private var nodeSortDirection
 
+    private var sortedGroups: [MihomoProxyGroup] {
+        model.sortedProxyGroups(by: groupSortCriterion, direction: groupSortDirection)
+    }
+
     var body: some View {
+        let groups = frozenGroups ?? sortedGroups
+        let effectiveDelayRevision: UInt64 = nodeSortCriterion == .delay ? model.delaySortRevision : 0
         PageNavigationStack {
             Group {
                 if model.tunnelStatus == .connected {
@@ -18,21 +25,29 @@ struct ProxiesView: View {
                     // layout animation (double animation). Laziness that matters — the
                     // node grids — stays lazy inside each card via LazyVGrid.
                     ScrollView {
-                        LazyVStack(spacing: 14) {
-                            ForEach(model.sortedProxyGroups(by: groupSortCriterion, direction: groupSortDirection)) { group in
+                        LazyVStack(spacing: 16) {
+                            ForEach(groups) { group in
                                 ProxyGroupSection(
                                     group: group,
                                     isExpanded: expandedGroupNames.contains(group.id),
+                                    isTesting: model.testingProxyGroupIDs.contains(group.id),
                                     toggleExpansion: { toggle(group) },
                                     testGroup: { test(group) },
                                     nodeSortCriterion: nodeSortCriterion,
-                                    nodeSortDirection: nodeSortDirection
+                                    nodeSortDirection: nodeSortDirection,
+                                    delaySortRevision: effectiveDelayRevision
                                 )
+                                .equatable()
                             }
                         }
-                        .padding()
+                        .frame(maxWidth: 920)
+                        .padding(.horizontal, SurfaceMetrics.pageHorizontalPadding)
+                        .padding(.vertical, 18)
+                        .frame(maxWidth: .infinity)
                     }
                     .uniformTopScrollEdge()
+                    .background(PageCanvasBackground())
+                    .freezeWhileScrolling(sortedGroups, into: $frozenGroups)
                     .overlay {
                         if model.proxyGroups.isEmpty {
                             ContentUnavailableView(
@@ -54,6 +69,8 @@ struct ProxiesView: View {
                     } description: {
                         Text(LocalizedStringKey("proxies.connectToUse.description"))
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(PageCanvasBackground())
                 }
             }
             .detailPageTitle("navigation.proxies")
@@ -80,16 +97,15 @@ struct ProxiesView: View {
                     await model.reloadProxyGroups(showErrors: false)
                 }
             }
-            .onChange(of: model.proxyGroups.map(\.name)) { _, names in
+            .onChange(of: model.proxyGroupNames) { _, names in
                 synchronizeExpandedGroups(names)
             }
         }
     }
 
     private func toggle(_ group: MihomoProxyGroup) {
-        // Fixed-duration ease: springs overshoot proportionally to distance, so tall
-        // cards rebound hard when collapsing. easeInOut has no overshoot at any height.
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+        // Critically damped spring: organic deceleration without overshoot on tall cards.
+        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
             if expandedGroupNames.contains(group.id) {
                 expandedGroupNames.remove(group.id)
             } else if SettingsStore.shared.settings.autoCollapseProxyGroups {
@@ -101,7 +117,7 @@ struct ProxiesView: View {
     }
 
     private func test(_ group: MihomoProxyGroup) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+        withAnimation(reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.86)) {
             if SettingsStore.shared.settings.autoCollapseProxyGroups {
                 expandedGroupNames = [group.id]
             } else {
@@ -194,57 +210,73 @@ private struct ProxiesToolbarContent: View {
     }
 }
 
-private struct ProxyGroupSection: View {
-    @EnvironmentObject private var model: AppModel
+private struct ProxyGroupSection: View, Equatable {
+    @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let group: MihomoProxyGroup
     let isExpanded: Bool
+    let isTesting: Bool
     let toggleExpansion: () -> Void
     let testGroup: () -> Void
     let nodeSortCriterion: ProxyNodeSortCriterion
     let nodeSortDirection: ProxySortDirection
+    let delaySortRevision: UInt64
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.group == rhs.group
+            && lhs.isExpanded == rhs.isExpanded
+            && lhs.isTesting == rhs.isTesting
+            && lhs.nodeSortCriterion == rhs.nodeSortCriterion
+            && lhs.nodeSortDirection == rhs.nodeSortDirection
+            && lhs.delaySortRevision == rhs.delaySortRevision
+    }
+
+    private static let compactColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 120, maximum: 180), spacing: 10)
+    ]
+
+    private static let regularColumns: [GridItem] = [
+        GridItem(.adaptive(minimum: 180, maximum: 300), spacing: 12)
+    ]
 
     private var usesCompactLayout: Bool {
         horizontalSizeClass == .compact
     }
 
     private var columns: [GridItem] {
-        [GridItem(
-            .adaptive(
-                minimum: usesCompactLayout ? 120 : 180,
-                maximum: usesCompactLayout ? 180 : 300
-            ),
-            spacing: usesCompactLayout ? 10 : 12
-        )]
+        usesCompactLayout ? Self.compactColumns : Self.regularColumns
     }
-
-    private var isTesting: Bool { model.testingProxyGroupIDs.contains(group.id) }
 
     var body: some View {
         sectionContent
-            .padding(12)
-            .contentCard()
-            // Keep collapsing content inside the card during the height animation.
-            .clipShape(RoundedRectangle(cornerRadius: SurfaceMetrics.boxCornerRadius, style: .continuous))
+            .padding(14)
+            .contentCard(cornerRadius: SurfaceMetrics.sectionCornerRadius, clipContent: false)
     }
 
     private var sectionContent: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
                 Button(action: toggleExpansion) {
-                    HStack(spacing: 10) {
+                    HStack(spacing: 12) {
                         Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.secondary)
                             .rotationEffect(.degrees(isExpanded ? 90 : 0))
-                            .frame(width: 12)
+                            .frame(width: 26, height: 26)
+                            .background(Color.primary.opacity(0.055), in: Circle())
                         VStack(alignment: .leading, spacing: 3) {
                             Text(group.name)
                                 .font(.headline)
                             if let selected = group.selected {
-                                Text(selected)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 6, height: 6)
+                                    Text(selected)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
                             } else {
                                 Text("common.noSelection")
                                     .font(.caption)
@@ -253,9 +285,8 @@ private struct ProxyGroupSection: View {
                             }
                         }
                         Spacer()
-                        Text("\(group.candidates.count)")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(.secondary)
+                        StatusPill(verbatim: "\(group.candidates.count)", tint: .secondary)
+                            .equatable()
                     }
                     .contentShape(Rectangle())
                 }
@@ -271,7 +302,7 @@ private struct ProxyGroupSection: View {
                             .labelStyle(.iconOnly)
                     }
                 }
-                .liquidGlassButton()
+                .contentActionButton()
                 .disabled(isTesting)
                 .accessibilityLabel(Text("accessibility.testAllDelays") + Text(verbatim: " \(group.name)"))
             }
@@ -289,8 +320,11 @@ private struct ProxyGroupSection: View {
                         ProxyNodeCard(
                             node: node,
                             group: group,
-                            delay: model.delays[node]
+                            isSelected: group.selected == node,
+                            usesCompactLayout: usesCompactLayout,
+                            nodeState: model.proxyNodeState(for: node)
                         )
+                        .equatable()
                     }
                 }
                 .transition(.opacity)
@@ -299,21 +333,32 @@ private struct ProxyGroupSection: View {
     }
 }
 
-private struct ProxyNodeCard: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+private struct ProxyNodeCard: View, Equatable {
+    @Environment(AppModel.self) private var model
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @State private var isHovered = false
+    #endif
     let node: String
     let group: MihomoProxyGroup
-    let delay: Int?
+    let isSelected: Bool
+    let usesCompactLayout: Bool
+    let nodeState: ProxyNodeState
 
-    private var isSelected: Bool { group.selected == node }
-
-    private var usesCompactLayout: Bool {
-        horizontalSizeClass == .compact
+    private var hovered: Bool {
+        #if os(macOS)
+        isHovered
+        #else
+        false
+        #endif
     }
 
-    private var isTesting: Bool {
-        model.testingProxyNodeNames.contains(node)
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.node == rhs.node
+            && lhs.group.name == rhs.group.name
+            && lhs.isSelected == rhs.isSelected
+            && lhs.usesCompactLayout == rhs.usesCompactLayout
+            && lhs.nodeState === rhs.nodeState
     }
 
     private func selectNode() {
@@ -324,7 +369,6 @@ private struct ProxyNodeCard: View {
     var body: some View {
         // Parallel two-row layout; the container owns selection taps for the whole card
         // and the test capsule — a parallel child control — intercepts its own touches.
-        // (No overlay/nesting: those made the capsule's action unreliable.)
         VStack(alignment: .leading, spacing: usesCompactLayout ? 8 : 12) {
             HStack(alignment: .top, spacing: usesCompactLayout ? 6 : 8) {
                 Text(node)
@@ -332,8 +376,6 @@ private struct ProxyNodeCard: View {
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if isSelected {
-                    // Match the title font: the default body-sized symbol is taller
-                    // than the text line, making selected cards higher than the rest.
                     Image(systemName: "checkmark.circle.fill")
                         .font(usesCompactLayout ? .caption.weight(.semibold) : .subheadline.weight(.semibold))
                         .foregroundStyle(.green)
@@ -341,39 +383,11 @@ private struct ProxyNodeCard: View {
                 }
             }
 
-            HStack(alignment: .bottom, spacing: 8) {
-                Group {
-                    if let delay {
-                        Text("\(delay) ms")
-                            .font(.caption.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(delay < 300 ? .green : .orange)
-                    } else if let failure = model.failedDelayTests[node] {
-                        Text(failure == .timeout ? "proxies.testTimeout" : "proxies.testFailed")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    } else {
-                        Text(LocalizedStringKey(usesCompactLayout ? "proxies.noResult" : "proxies.noDelayResult"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .bottomLeading)
-
-                Button {
-                    Task { await model.testDelay(for: node) }
-                } label: {
-                    if isTesting {
-                        ProgressView()
-                            .controlSize(.small)
-                    } else {
-                        Label("proxies.testDelay", systemImage: "timer")
-                            .labelStyle(.iconOnly)
-                    }
-                }
-                .liquidGlassButton()
-                .disabled(isTesting)
-                .controlSize(.small)
-            }
+            ProxyNodeDelayFooter(
+                node: node,
+                usesCompactLayout: usesCompactLayout,
+                nodeState: nodeState
+            )
         }
         .padding(usesCompactLayout ? 10 : 12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -381,19 +395,72 @@ private struct ProxyNodeCard: View {
         .onTapGesture(perform: selectNode)
         .accessibilityAddTraits(.isButton)
         .accessibilityHint(LocalizedStringKey(isSelected ? "accessibility.currentlySelected" : "accessibility.selectNode"))
-        .background(
-            isSelected ? Color.green.opacity(0.2) : Color.clear,
-            in: RoundedRectangle(cornerRadius: SurfaceMetrics.rowCornerRadius, style: .continuous)
-        )
-        .contentCard(cornerRadius: SurfaceMetrics.rowCornerRadius)
-        .overlay {
-            if isSelected {
-                RoundedRectangle(cornerRadius: SurfaceMetrics.rowCornerRadius, style: .continuous)
-                    .stroke(Color.green.opacity(0.45), lineWidth: 1)
+        .contentCard(cornerRadius: SurfaceMetrics.rowCornerRadius, tint: .green, isSelected: isSelected)
+        .scaleEffect(hovered && !reduceMotion ? 1.012 : 1.0)
+        // Scoped to isSelected and hover only — never replay on background group polls.
+        .animation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.80), value: isSelected)
+        #if os(macOS)
+        .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.78), value: isHovered)
+        .onHover { isHovered = $0 }
+        #endif
+    }
+}
+
+/// Narrow observable leaf for a single node's delay and testing state.
+private struct ProxyNodeDelayFooter: View {
+    @Environment(AppModel.self) private var model
+    let node: String
+    let usesCompactLayout: Bool
+    let nodeState: ProxyNodeState
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            Group {
+                if let delay = nodeState.delay {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(delay < 300 ? Color.green : Color.orange)
+                            .frame(width: 6, height: 6)
+                        Text("\(delay) ms")
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(delay < 300 ? .green : .orange)
+                    }
+                } else if let failure = nodeState.failure {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.red)
+                            .frame(width: 6, height: 6)
+                        Text(failure == .timeout ? "proxies.testTimeout" : "proxies.testFailed")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.red)
+                    }
+                } else {
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(Color.secondary.opacity(0.4))
+                            .frame(width: 6, height: 6)
+                        Text(LocalizedStringKey(usesCompactLayout ? "proxies.noResult" : "proxies.noDelayResult"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .bottomLeading)
+
+            Button {
+                Task { await model.testDelay(for: node) }
+            } label: {
+                if nodeState.isTesting {
+                    ProgressView()
+                        .controlSize(.small)
+                } else {
+                    Label("proxies.testDelay", systemImage: "timer")
+                        .labelStyle(.iconOnly)
+                }
+            }
+            .contentActionButton()
+            .disabled(nodeState.isTesting)
+            .controlSize(.small)
         }
-        // Scoped to isSelected only — animating on model-wide values would replay on
-        // every 2s group poll.
-        .animation(.easeInOut(duration: 0.25), value: isSelected)
     }
 }

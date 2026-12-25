@@ -4,13 +4,13 @@ import AppKit
 #endif
 
 // Shell only: monitoring lifecycle, selection, and the destination. The list lives in
-// ConnectionListView so unrelated AppModel publishes (log stream, traffic) never touch it.
+// ConnectionListView so unrelated AppModel updates never touch it.
 struct DashboardView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     #if os(macOS)
     // Container-level drill-in: the selection becomes a DetailPage swap so the
     // window chrome (title, menu, search) leaves with the list.
-    @EnvironmentObject private var connectionDrill: ConnectionDrill
+    @Environment(ConnectionDrill.self) private var connectionDrill
     #endif
     #if os(iOS)
     @Environment(\.pushCompactRoute) private var pushCompactRoute
@@ -99,13 +99,8 @@ private struct ConnectionDetailDestination: ViewModifier {
 }
 #endif
 
-// Toolbar content for the connections page, rendered by the container on macOS (via
-// ChromeProvider) and in-page on iOS. Reads model/settings directly so it stays
-// reactive no matter which view graph renders it.
-private struct ConnectionToolbarContent: View {
-    @EnvironmentObject private var model: AppModel
-    @AppSetting(\.connectionSortCriterion) private var sortCriterion
-    @AppSetting(\.connectionSortDirection) private var sortDirection
+private struct ConnectionCloseAllButton: View {
+    @Environment(AppModel.self) private var model
     @Binding var showingCloseAllConfirmation: Bool
 
     var body: some View {
@@ -115,7 +110,14 @@ private struct ConnectionToolbarContent: View {
             Label("connection.closeAll", systemImage: "xmark.circle")
         }
         .disabled(model.connectionActivities.isEmpty || model.isClosingAllConnections)
+    }
+}
 
+private struct ConnectionSortMenu: View {
+    @AppSetting(\.connectionSortCriterion) private var sortCriterion
+    @AppSetting(\.connectionSortDirection) private var sortDirection
+
+    var body: some View {
         Menu {
             Section("common.sortBy") {
                 ForEach(ConnectionSortCriterion.allCases) { criterion in
@@ -159,12 +161,10 @@ private struct ConnectionToolbarContent: View {
 // Actions are compared by identity of intent, so == ignores the closures.
 private struct ConnectionListView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppSetting(\.connectionSortCriterion) private var connectionSortCriterion
-    @AppSetting(\.connectionSortDirection) private var connectionSortDirection
     @State private var showingCloseAllConfirmation = false
     @State private var connectionSearchText = ""
     // While the user is scrolling, the list renders this frozen snapshot instead of the
-    // live activities — a mid-scroll publish otherwise invalidates cells mid-frame and
+    // live activities — a mid-scroll update otherwise invalidates cells mid-frame and
     // drops scroll frames.
     @State private var frozenActivities: [MihomoConnectionActivity]?
 
@@ -185,42 +185,18 @@ private struct ConnectionListView: View, Equatable {
     }
 
     var body: some View {
-        // Live connections only — one connection per section, its row the section's
-        // single content (same shape as resources/profiles).
-        Form {
-            ForEach(filteredConnections) { activity in
-                Section {
-                    Button {
-                        onSelect(activity)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ConnectionRow(
-                                metadata: activity.connection.metadata,
-                                processName: activity.connection.processName,
-                                destination: activity.connection.destination,
-                                routingDescription: activity.connection.routingDescription
-                            )
-                            ConnectionSpeeds(
-                                uploadSpeed: activity.uploadSpeed,
-                                downloadSpeed: activity.downloadSpeed
-                            )
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        // Plain buttons only hit-test covered pixels without an explicit shape.
-                        .contentShape(Rectangle())
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("\(activity.connection.processName), \(byteRate(activity.totalSpeed)), \(activity.connection.routingDescription)")
-                        .accessibilityHint("accessibility.connectionDetails")
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-                }
+        let filtered = filteredConnections
+        let totals: (download: Int64, upload: Int64) = {
+            var down: Int64 = 0
+            var up: Int64 = 0
+            for item in filtered {
+                down += item.downloadSpeed
+                up += item.uploadSpeed
             }
-        }
-        .formStyle(.grouped)
-        .compactSectionSpacing()
-        .uniformTopScrollEdge()
-        .freezeWhileScrolling(activities, into: $frozenActivities)
+            return (down, up)
+        }()
+
+        connectionScrollContent(filtered: filtered, totalDownload: totals.download, totalUpload: totals.upload)
         .overlay {
             if !showsConnections {
                 ContentUnavailableView(
@@ -236,7 +212,7 @@ private struct ConnectionListView: View, Equatable {
                     description: Text(LocalizedStringKey("connections.empty.description"))
                 )
                 .transition(.opacity)
-            } else if filteredConnections.isEmpty {
+            } else if filtered.isEmpty {
                 ContentUnavailableView(
                     LocalizedStringKey("connections.noMatch"),
                     systemImage: "point.3.connected.trianglepath.dotted",
@@ -252,7 +228,8 @@ private struct ConnectionListView: View, Equatable {
         // inside nested hosting controllers collide in the shared window toolbar.
         .background(ChromeProvider(
             section: .connection,
-            toolbar: { AnyView(ConnectionToolbarContent(showingCloseAllConfirmation: $showingCloseAllConfirmation)) },
+            toolbar: { AnyView(ConnectionCloseAllButton(showingCloseAllConfirmation: $showingCloseAllConfirmation)) },
+            secondaryToolbar: { AnyView(ConnectionSortMenu()) },
             searchText: $connectionSearchText,
             searchPrompt: "connections.search"
         ))
@@ -272,10 +249,77 @@ private struct ConnectionListView: View, Equatable {
         }
         #if !os(macOS)
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ConnectionToolbarContent(showingCloseAllConfirmation: $showingCloseAllConfirmation)
+            ToolbarItem(placement: .primaryAction) {
+                ConnectionCloseAllButton(showingCloseAllConfirmation: $showingCloseAllConfirmation)
+            }
+            ToolbarGroupSpacer(placement: .primaryAction)
+            ToolbarItem(placement: .primaryAction) {
+                ConnectionSortMenu()
             }
         }
+        #endif
+    }
+
+    @ViewBuilder
+    private func connectionScrollContent(
+        filtered: [MihomoConnectionActivity],
+        totalDownload: Int64,
+        totalUpload: Int64
+    ) -> some View {
+        #if os(macOS)
+        // ScrollView + LazyVStack avoids NSTableView dynamic-height row estimation jank on macOS.
+        ScrollView {
+            LazyVStack(spacing: 10) {
+                if showsConnections && !filtered.isEmpty {
+                    ConnectionsSummaryHeader(
+                        count: filtered.count,
+                        totalDownload: totalDownload,
+                        totalUpload: totalUpload
+                    )
+                    .equatable()
+                    .padding(.bottom, 4)
+                }
+
+                ForEach(filtered) { activity in
+                    ConnectionActivityCard(activity: activity, onSelect: onSelect)
+                        .equatable()
+                }
+            }
+            .frame(maxWidth: 920)
+            .padding(.horizontal, SurfaceMetrics.pageHorizontalPadding)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity)
+        }
+        .uniformTopScrollEdge()
+        .background(PageCanvasBackground())
+        .freezeWhileScrolling(activities, into: $frozenActivities)
+        #else
+        List {
+            if showsConnections && !filtered.isEmpty {
+                ConnectionsSummaryHeader(
+                    count: filtered.count,
+                    totalDownload: totalDownload,
+                    totalUpload: totalUpload
+                )
+                .equatable()
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 12, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 6, trailing: SurfaceMetrics.pageHorizontalPadding))
+            }
+
+            ForEach(filtered) { activity in
+                ConnectionActivityCard(activity: activity, onSelect: onSelect)
+                    .equatable()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 5, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 5, trailing: SurfaceMetrics.pageHorizontalPadding))
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(PageCanvasBackground())
+        .uniformTopScrollEdge()
+        .freezeWhileScrolling(activities, into: $frozenActivities)
         #endif
     }
 
@@ -284,79 +328,215 @@ private struct ConnectionListView: View, Equatable {
         guard !query.isEmpty else { return displayedActivities }
         return displayedActivities.filter { activity in
             let metadata = activity.connection.metadata
-            return [
-                activity.connection.processName,
-                activity.connection.destination,
-                metadata.destinationIP,
-                metadata.remoteDestination,
-                address(metadata.destinationIP, port: metadata.destinationPort)
-            ].contains { $0.localizedCaseInsensitiveContains(query) }
+            if activity.connection.processName.localizedCaseInsensitiveContains(query) { return true }
+            if activity.connection.destination.localizedCaseInsensitiveContains(query) { return true }
+            if metadata.destinationIP.localizedCaseInsensitiveContains(query) { return true }
+            if metadata.remoteDestination.localizedCaseInsensitiveContains(query) { return true }
+            if !metadata.destinationIP.isEmpty,
+               !metadata.destinationPort.isEmpty,
+               "\(metadata.destinationIP):\(metadata.destinationPort)".localizedCaseInsensitiveContains(query) {
+                return true
+            }
+            return false
         }
     }
 }
 
-// Static per-connection content, keyed on exactly the fields it displays. Synthesized
-// Equatable skips the row (and its section container) whenever a refresh only moved
-// the speeds or transfer totals.
+/// Equatable per-row card wrapper so unchanged connections skip rate formatting and diffing.
+private struct ConnectionActivityCard: View, Equatable {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(macOS)
+    @State private var isHovered = false
+    #endif
+    let activity: MihomoConnectionActivity
+    let onSelect: (MihomoConnectionActivity) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.activity == rhs.activity
+    }
+
+    private var hovered: Bool {
+        #if os(macOS)
+        isHovered
+        #else
+        false
+        #endif
+    }
+
+    var body: some View {
+        Button {
+            onSelect(activity)
+        } label: {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 12) {
+                    ConnectionRow(
+                        metadata: activity.connection.metadata,
+                        processName: activity.connection.processName,
+                        destination: activity.connection.destination
+                    )
+                    .equatable()
+
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(verbatim: byteRate(activity.totalSpeed))
+                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.tertiary)
+                            .offset(x: hovered && !reduceMotion ? 2 : 0)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
+                    }
+                }
+
+                HStack(alignment: .center, spacing: 8) {
+                    ConnectionRoutingTag(routingDescription: activity.connection.routingDescription)
+                        .equatable()
+                    Spacer(minLength: 6)
+                    ConnectionSpeeds(
+                        uploadSpeed: activity.uploadSpeed,
+                        downloadSpeed: activity.downloadSpeed
+                    )
+                    .equatable()
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentCard(cornerRadius: SurfaceMetrics.boxCornerRadius)
+            // Plain buttons only hit-test covered pixels without an explicit shape.
+            .contentShape(RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.boxCornerRadius), style: .continuous))
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(activity.connection.processName), \(byteRate(activity.totalSpeed)), \(activity.connection.routingDescription)")
+            .accessibilityHint("accessibility.connectionDetails")
+        }
+        .buttonStyle(InteractivePressButtonStyle(pressedScale: 0.99))
+        #if os(macOS)
+        .onHover { isHovered = $0 }
+        #endif
+    }
+}
+
+/// Compact aggregate metric strip at the top of the live connections list.
+private struct ConnectionsSummaryHeader: View, Equatable {
+    let count: Int
+    let totalDownload: Int64
+    let totalUpload: Int64
+
+    var body: some View {
+        HStack(spacing: 0) {
+            metricCell(
+                title: "navigation.connections",
+                value: "\(count)",
+                systemImage: "point.3.connected.trianglepath.dotted",
+                tint: .primary
+            )
+            Divider().frame(height: 28).opacity(0.55)
+            metricCell(
+                title: "traffic.download",
+                value: byteRate(totalDownload),
+                systemImage: "arrow.down",
+                tint: .cyan
+            )
+            Divider().frame(height: 28).opacity(0.55)
+            metricCell(
+                title: "traffic.upload",
+                value: byteRate(totalUpload),
+                systemImage: "arrow.up",
+                tint: .indigo
+            )
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 6)
+        .contentCard(cornerRadius: SurfaceMetrics.boxCornerRadius)
+    }
+
+    private func metricCell(
+        title: LocalizedStringKey,
+        value: String,
+        systemImage: String,
+        tint: Color
+    ) -> some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(verbatim: value)
+                .font(.subheadline.monospacedDigit().weight(.semibold))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+// Static per-connection header, keyed on exactly the fields it displays.
 private struct ConnectionRow: View, Equatable {
     let metadata: MihomoConnectionMetadata
     let processName: String
     let destination: String
-    let routingDescription: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                ConnectionProcessIcon(metadata: metadata)
+        HStack(alignment: .center, spacing: 12) {
+            ConnectionProcessIcon(metadata: metadata, size: 38)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(processName)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(destination)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.tertiary)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(processName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(destination)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
 
-            Group {
-                if routingDescription.isEmpty {
-                    Text("connection.noMatchingRule")
-                } else {
-                    Text(routingDescription)
-                }
-            }
-                .font(.caption2)
-                .foregroundStyle(.cyan)
-                .lineLimit(2)
+            Spacer(minLength: 4)
         }
     }
 }
 
-// The only part of a row that changes every refresh — isolated so its re-render is a
-// three-label HStack instead of the whole section.
-private struct ConnectionSpeeds: View {
+private struct ConnectionRoutingTag: View, Equatable {
+    let routingDescription: String
+
+    var body: some View {
+        if routingDescription.isEmpty {
+            StatusPill(localizedKey: "connection.noMatchingRule", tint: .secondary)
+                .equatable()
+        } else {
+            Text(routingDescription)
+                .font(.caption2.weight(.medium))
+                .foregroundStyle(.cyan)
+                .lineLimit(1)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(Color.cyan.opacity(0.11), in: Capsule())
+        }
+    }
+}
+
+// The only part of a row that changes every refresh — isolated and Equatable so
+// unchanged speeds skip redraws entirely.
+private struct ConnectionSpeeds: View, Equatable {
     let uploadSpeed: Int64
     let downloadSpeed: Int64
 
-    private var totalSpeed: Int64 { uploadSpeed + downloadSpeed }
-
     var body: some View {
         HStack(spacing: 10) {
-            Label(byteRate(downloadSpeed), systemImage: "arrow.down")
-            Label(byteRate(uploadSpeed), systemImage: "arrow.up")
-            Spacer()
-            Text(byteRate(totalSpeed))
-                .font(.caption.monospacedDigit().weight(.semibold))
+            HStack(spacing: 2) {
+                Image(systemName: "arrow.down")
+                    .foregroundStyle(.cyan)
+                Text(verbatim: byteRate(downloadSpeed))
+            }
+            HStack(spacing: 2) {
+                Image(systemName: "arrow.up")
+                    .foregroundStyle(.indigo)
+                Text(verbatim: byteRate(uploadSpeed))
+            }
         }
-        .font(.caption2.monospacedDigit())
+        .font(.caption2.monospacedDigit().weight(.medium))
         .foregroundStyle(.secondary)
     }
 }
@@ -364,68 +544,76 @@ private struct ConnectionSpeeds: View {
 struct ConnectionDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let activity: MihomoConnectionActivity
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
 
-    private var currentActivity: MihomoConnectionActivity {
-        model.connectionActivities.first { $0.id == activity.id } ?? activity
-    }
-
-    private var connection: MihomoConnection { currentActivity.connection }
+    private var connection: MihomoConnection { activity.connection }
     private var metadata: MihomoConnectionMetadata { connection.metadata }
 
+    private var protocolDescription: String {
+        [metadata.network, metadata.type]
+            .filter { !$0.isEmpty }
+            .joined(separator: " / ")
+            .uppercased()
+    }
+
     var body: some View {
-        List {
-            Section {
-                HStack(spacing: 12) {
-                    ConnectionProcessIcon(metadata: metadata)
-                        .frame(width: 42, height: 42)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(connection.processName)
-                            .font(.headline)
-                        Text(connection.destination)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+        PageScrollContainer {
+            HStack(spacing: 14) {
+                ConnectionProcessIcon(metadata: metadata, size: 48)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(connection.processName)
+                        .font(.title3.weight(.semibold))
+                        .lineLimit(1)
+                    Text(connection.destination)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if !protocolDescription.isEmpty {
+                    StatusPill(verbatim: protocolDescription, tint: .cyan)
+                        .equatable()
                 }
             }
+            .padding(16)
+            .contentCard(cornerRadius: SurfaceMetrics.sectionCornerRadius)
 
-            Section("connections.liveSpeed") {
-                DetailValueRow(label: "traffic.download", value: byteRate(currentActivity.downloadSpeed))
-                DetailValueRow(label: "traffic.upload", value: byteRate(currentActivity.uploadSpeed))
-                DetailValueRow(label: "traffic.total", value: byteRate(currentActivity.totalSpeed))
-            }
+            ConnectionLiveMetricsSections(activityID: activity.id, fallback: activity)
 
-            Section("connections.traffic") {
-                DetailValueRow(label: "traffic.downloaded", value: byteCount(connection.download))
-                DetailValueRow(label: "traffic.uploaded", value: byteCount(connection.upload))
-                if let startedAt = connection.startedAt {
-                    DetailValueRow(label: "traffic.started", value: startedAt)
-                }
-            }
-
-            Section("routing.title") {
+            SurfaceSection {
+                SectionHeaderLabel("routing.title", systemImage: "arrow.triangle.branch", tint: .cyan)
+            } content: {
                 DetailValueRow(label: "routing.rule", value: connection.rule)
+                SurfaceDivider()
                 DetailValueRow(label: "routing.rulePayload", value: connection.rulePayload)
                 if !connection.proxyChainDescription.isEmpty {
+                    SurfaceDivider()
                     DetailValueRow(label: "routing.proxyChain", value: connection.proxyChainDescription)
                 }
                 if !connection.providerChainDescription.isEmpty {
+                    SurfaceDivider()
                     DetailValueRow(label: "routing.providerChain", value: connection.providerChainDescription)
                 }
             }
 
-            Section("navigation.connection") {
+            SurfaceSection {
+                SectionHeaderLabel("navigation.connection", systemImage: "network", tint: .indigo)
+            } content: {
                 DetailValueRow(label: "connection.protocol", value: [metadata.network, metadata.type].filter { !$0.isEmpty }.joined(separator: " / "))
+                SurfaceDivider()
                 DetailValueRow(label: "common.source", value: address(metadata.sourceIP, port: metadata.sourcePort))
+                SurfaceDivider()
                 DetailValueRow(label: "connection.destination", value: address(metadata.destinationIP, port: metadata.destinationPort))
                 if !metadata.host.isEmpty {
+                    SurfaceDivider()
                     DetailValueRow(label: "connection.host", value: metadata.host)
                 }
                 if !metadata.remoteDestination.isEmpty {
+                    SurfaceDivider()
                     DetailValueRow(label: "connection.remoteDestination", value: metadata.remoteDestination)
                 }
                 if !metadata.processPath.isEmpty {
+                    SurfaceDivider()
                     DetailValueRow(label: "connection.processPath", value: metadata.processPath)
                 }
             }
@@ -455,6 +643,88 @@ struct ConnectionDetailView: View {
     }
 }
 
+/// Isolated live-speed Bento cards and transfer section reading O(1) lookup by ID so
+/// static routing and connection metadata sections never re-render every second.
+private struct ConnectionLiveMetricsSections: View {
+    @Environment(AppModel.self) private var model
+    let activityID: String
+    let fallback: MihomoConnectionActivity
+
+    private var currentActivity: MihomoConnectionActivity {
+        model.liveConnectionActivity(id: activityID) ?? fallback
+    }
+
+    private var connection: MihomoConnection { currentActivity.connection }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SectionHeaderLabel("connections.liveSpeed", systemImage: "speedometer", tint: .cyan)
+                .padding(.horizontal, 6)
+
+            Grid(horizontalSpacing: 12, verticalSpacing: 12) {
+                GridRow {
+                    bentoMetricCard(
+                        title: "traffic.download",
+                        value: byteRate(currentActivity.downloadSpeed),
+                        systemImage: "arrow.down.circle.fill",
+                        tint: .cyan
+                    )
+                    bentoMetricCard(
+                        title: "traffic.upload",
+                        value: byteRate(currentActivity.uploadSpeed),
+                        systemImage: "arrow.up.circle.fill",
+                        tint: .indigo
+                    )
+                    bentoMetricCard(
+                        title: "traffic.total",
+                        value: byteRate(currentActivity.totalSpeed),
+                        systemImage: "arrow.up.arrow.down.circle.fill",
+                        tint: .teal
+                    )
+                }
+            }
+        }
+
+        SurfaceSection {
+            SectionHeaderLabel("connections.traffic", systemImage: "chart.bar", tint: .blue)
+        } content: {
+            DetailValueRow(label: "traffic.downloaded", value: byteCount(connection.download))
+            SurfaceDivider()
+            DetailValueRow(label: "traffic.uploaded", value: byteCount(connection.upload))
+            if let startedAt = connection.startedAt {
+                SurfaceDivider()
+                DetailValueRow(label: "traffic.started", value: startedAt)
+            }
+        }
+    }
+
+    private func bentoMetricCard(
+        title: LocalizedStringKey,
+        value: String,
+        systemImage: String,
+        tint: Color
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: systemImage)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text(verbatim: value)
+                .font(.headline.monospacedDigit().weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentCard(cornerRadius: SurfaceMetrics.sectionCornerRadius)
+    }
+}
+
 private struct DetailValueRow: View {
     let label: LocalizedStringKey
     let value: String
@@ -463,30 +733,58 @@ private struct DetailValueRow: View {
         LabeledContent(label) {
             if value.isEmpty {
                 Text("common.notReported")
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.trailing)
                     .textSelection(.enabled)
             } else {
                 Text(value)
+                    .font(.body.monospacedDigit())
                     .multilineTextAlignment(.trailing)
                     .textSelection(.enabled)
             }
         }
+        .surfaceRow()
     }
 }
 
 private struct ConnectionProcessIcon: View {
     let metadata: MihomoConnectionMetadata
+    var size: CGFloat = 36
+    #if os(macOS)
+    @State private var loadedIcon: NSImage?
+
+    private var cacheKey: String {
+        metadata.processPath.isEmpty ? metadata.process : metadata.processPath
+    }
+    #endif
 
     var body: some View {
 #if os(macOS)
-        if let icon {
-            Image(nsImage: icon)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 36, height: 36)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-        } else {
-            fallbackIcon
+        Group {
+            if let icon = loadedIcon ?? ProcessIconCache.shared.cachedIcon(forKey: cacheKey) {
+                Image(nsImage: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: max(8, size * 0.24), style: .continuous))
+            } else {
+                fallbackIcon
+            }
+        }
+        .task(id: cacheKey) {
+            guard !cacheKey.isEmpty else {
+                loadedIcon = nil
+                return
+            }
+            if let cached = ProcessIconCache.shared.cachedIcon(forKey: cacheKey) {
+                loadedIcon = cached
+                return
+            }
+            if ProcessIconCache.shared.isKnownMiss(forKey: cacheKey) {
+                loadedIcon = nil
+                return
+            }
+            loadedIcon = await ProcessIconCache.shared.resolveIcon(for: metadata)
         }
 #else
         fallbackIcon
@@ -494,54 +792,96 @@ private struct ConnectionProcessIcon: View {
     }
 
     private var fallbackIcon: some View {
-        Image(systemName: "app.dashed")
-            .font(.title3.weight(.medium))
-            .foregroundStyle(.cyan)
-            .frame(width: 36, height: 36)
-            .background(Color.cyan.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        IconBadge(
+            systemName: "app.dashed",
+            tint: .cyan,
+            size: size,
+            iconSize: size * 0.48,
+            cornerRadius: Double(max(8, size * 0.26))
+        )
     }
-
-#if os(macOS)
-    private var icon: NSImage? {
-        Self.iconCache.icon(for: metadata)
-    }
-
-    private static let iconCache = ProcessIconCache()
-#endif
 }
 
 #if os(macOS)
-// Process icons were resolved per body evaluation: every rendered row re-scanned
-// NSWorkspace.runningApplications and synchronously disk-loaded the NSImage.
-// Cache hits AND misses by process path/name so each process pays the lookup once.
+// Resolves NSWorkspace process icons off the SwiftUI body pass and caches small
+// 72x72px thumbnails (36pt @2x) so rows never block on disk-loading full .icns files.
 private final class ProcessIconCache: @unchecked Sendable {
+    static let shared = ProcessIconCache()
+
     private let lock = NSLock()
     private let icons = NSCache<NSString, NSImage>()
-    private let misses = NSMutableSet()
+    private var misses = Set<String>()
+    private var inFlight = Set<String>()
 
-    func icon(for metadata: MihomoConnectionMetadata) -> NSImage? {
-        let key = metadata.processPath.isEmpty ? metadata.process : metadata.processPath
+    func cachedIcon(forKey key: String) -> NSImage? {
         guard !key.isEmpty else { return nil }
-        lock.lock()
-        defer { lock.unlock() }
-        let cacheKey = key as NSString
-        if let cached = icons.object(forKey: cacheKey) { return cached }
-        if misses.contains(cacheKey) { return nil }
-        guard let found = Self.lookup(metadata) else {
-            misses.add(cacheKey)
-            return nil
-        }
-        icons.setObject(found, forKey: cacheKey)
-        return found
+        return icons.object(forKey: key as NSString)
     }
 
-    private static func lookup(_ metadata: MihomoConnectionMetadata) -> NSImage? {
-        NSWorkspace.shared.runningApplications.first { application in
+    func isKnownMiss(forKey key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return misses.contains(key)
+    }
+
+    func resolveIcon(for metadata: MihomoConnectionMetadata) async -> NSImage? {
+        let key = metadata.processPath.isEmpty ? metadata.process : metadata.processPath
+        guard !key.isEmpty else { return nil }
+        if let cached = cachedIcon(forKey: key) { return cached }
+        if isKnownMiss(forKey: key) { return nil }
+
+        let shouldLookup: Bool = {
+            lock.lock()
+            defer { lock.unlock() }
+            if inFlight.contains(key) { return false }
+            inFlight.insert(key)
+            return true
+        }()
+        guard shouldLookup else { return nil }
+
+        let icon = await Task.detached(priority: .utility) { () -> NSImage? in
+            Self.lookupThumbnail(metadata)
+        }.value
+
+        finishLookup(key: key, icon: icon)
+        return icon
+    }
+
+    private func finishLookup(key: String, icon: NSImage?) {
+        lock.lock()
+        defer { lock.unlock() }
+        inFlight.remove(key)
+        if let icon {
+            icons.setObject(icon, forKey: key as NSString)
+        } else {
+            if misses.count > 512 {
+                misses.removeAll(keepingCapacity: true)
+            }
+            misses.insert(key)
+        }
+    }
+
+    private static func lookupThumbnail(_ metadata: MihomoConnectionMetadata) -> NSImage? {
+        guard let rawIcon = NSWorkspace.shared.runningApplications.first(where: { application in
             let matchesPath = !metadata.processPath.isEmpty && application.executableURL?.path == metadata.processPath
             let matchesBundleID = !metadata.process.isEmpty && application.bundleIdentifier == metadata.process
             let matchesName = !metadata.process.isEmpty && application.localizedName?.localizedCaseInsensitiveCompare(metadata.process) == .orderedSame
             return matchesPath || matchesBundleID || matchesName
-        }?.icon
+        })?.icon else {
+            return nil
+        }
+
+        let targetSize = NSSize(width: 72, height: 72)
+        let thumbnail = NSImage(size: targetSize)
+        thumbnail.lockFocus()
+        rawIcon.draw(
+            in: NSRect(origin: .zero, size: targetSize),
+            from: .zero,
+            operation: .sourceOver,
+            fraction: 1.0
+        )
+        thumbnail.unlockFocus()
+        return thumbnail
     }
 }
 #endif
