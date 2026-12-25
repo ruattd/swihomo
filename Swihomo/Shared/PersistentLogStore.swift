@@ -57,29 +57,55 @@ final class PersistentLogStore: @unchecked Sendable {
     @discardableResult
     func replace(source: LogSource, with entries: [LogEntry]) -> [LogEntry] {
         queue.sync {
-            storedEntries.removeAll { $0.source == source }
-            storedEntries.append(contentsOf: entries)
-            storedEntries.sort { $0.timestamp < $1.timestamp }
-            sourceCounts[source] = entries.count
-            trimLocked()
-            schedulePersistLocked()
-            return storedEntries
+            replaceLocked(source: source, with: entries)
+        }
+    }
+
+    func replaceAsync(source: LogSource, with entries: [LogEntry]) async -> [LogEntry] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let updated = self.replaceLocked(source: source, with: entries)
+                continuation.resume(returning: updated)
+            }
         }
     }
 
     @discardableResult
     func clear(source: LogSource? = nil) -> [LogEntry] {
         queue.sync {
-            if let source {
-                storedEntries.removeAll { $0.source == source }
-                sourceCounts[source] = 0
-            } else {
-                storedEntries = []
-                sourceCounts.removeAll()
-            }
-            schedulePersistLocked()
-            return storedEntries
+            clearLocked(source: source)
         }
+    }
+
+    func clearAsync(source: LogSource? = nil) async -> [LogEntry] {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                let updated = self.clearLocked(source: source)
+                continuation.resume(returning: updated)
+            }
+        }
+    }
+
+    private func replaceLocked(source: LogSource, with entries: [LogEntry]) -> [LogEntry] {
+        storedEntries.removeAll { $0.source == source }
+        storedEntries.append(contentsOf: entries)
+        storedEntries.sort { $0.timestamp < $1.timestamp }
+        sourceCounts[source] = entries.count
+        trimLocked()
+        schedulePersistLocked()
+        return storedEntries
+    }
+
+    private func clearLocked(source: LogSource?) -> [LogEntry] {
+        if let source {
+            storedEntries.removeAll { $0.source == source }
+            sourceCounts[source] = 0
+        } else {
+            storedEntries = []
+            sourceCounts.removeAll()
+        }
+        schedulePersistLocked()
+        return storedEntries
     }
 
     private func appendLocked(_ entry: LogEntry) {
