@@ -75,7 +75,7 @@ struct ToolsView: View {
                 SurfaceSection {
                     ForEach(Array(Tool.placeholderTools.enumerated()), id: \.element.id) { index, tool in
                         if index > 0 {
-                            SurfaceDivider(leadingInset: 58)
+                            SurfaceDivider(leadingInset: 62)
                         }
                         Button {
                             onSelectTool?(tool)
@@ -84,22 +84,22 @@ struct ToolsView: View {
                                 IconBadge(
                                     systemName: tool.icon,
                                     tint: tool.tint,
-                                    size: 32,
-                                    iconSize: 15,
-                                    cornerRadius: 9
+                                    size: 34,
+                                    iconSize: 16,
+                                    cornerRadius: 10
                                 )
                                 Text(tool.titleKey)
-                                    .font(.subheadline.weight(.semibold))
+                                    .font(.body.weight(.medium))
                                     .foregroundStyle(.primary)
                                 Spacer(minLength: 8)
                                 Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.bold))
+                                    .font(.caption.weight(.semibold))
                                     .foregroundStyle(.tertiary)
                             }
                             .surfaceRow()
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(SurfaceRowButtonStyle())
                     }
                 }
             }

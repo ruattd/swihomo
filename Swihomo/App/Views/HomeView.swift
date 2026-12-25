@@ -50,24 +50,15 @@ enum HomeSection: String, CaseIterable, Hashable, Identifiable {
         }
     }
 
-    /// Grid card icon point size. wrench.and.screwdriver renders visually
-    /// larger than the other symbols at the same nominal size, so it gets less.
-    var iconSize: Double {
-        switch self {
-        case .tools: 24
-        default: 30
-        }
-    }
-
     var tint: Color {
         switch self {
         case .connection: .cyan
         case .profiles: .indigo
         case .proxies: .orange
-        case .overrides: .pink
+        case .overrides: .mint
         case .externalResources: .purple
         case .logs: .teal
-        case .tools: .mint
+        case .tools: .pink
         case .preference: .gray
         case .about: .blue
         }
@@ -256,31 +247,28 @@ struct HomeView: View {
 
     #if os(iOS)
     private var compactHomeContent: some View {
-        ScrollView {
-            VStack(spacing: 12) {
-                CompactConnectionHeroCard {
-                    navigate(to: .profiles)
-                }
+        PageScrollContainer(spacing: 16) {
+            CompactConnectionHeroCard {
+                navigate(to: .profiles)
+            }
 
-                CompactConnectionsBannerCard {
-                    navigate(to: .connection)
-                }
+            compactSectionGroup([.connection, .profiles])
+            compactSectionGroup([.overrides, .externalResources, .logs, .tools])
+        }
+        .navigationTitle("Swihomo")
+    }
 
-                Grid(horizontalSpacing: 12, verticalSpacing: 12) {
-                    GridRow {
-                        CompactFeatureTile(section: .overrides) { navigate(to: .overrides) }
-                        CompactFeatureTile(section: .externalResources) { navigate(to: .externalResources) }
-                    }
-                    GridRow {
-                        CompactFeatureTile(section: .logs) { navigate(to: .logs) }
-                        CompactFeatureTile(section: .tools) { navigate(to: .tools) }
-                    }
+    private func compactSectionGroup(_ sections: [HomeSection]) -> some View {
+        SurfaceSection {
+            ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                if index > 0 {
+                    SurfaceDivider(leadingInset: 62)
+                }
+                CompactNavRow(section: section) {
+                    navigate(to: section)
                 }
             }
-            .padding(SurfaceMetrics.pageHorizontalPadding)
         }
-        .background(PageCanvasBackground())
-        .navigationTitle("Swihomo")
     }
     #endif
 
@@ -638,10 +626,11 @@ private struct SidebarSectionTrailing: View {
 }
 
 #if os(iOS)
-/// Compact iPhone Home connection hero card (neutral elevated content card, no green glow).
+/// Compact iPhone Home connection hero card (neutral elevated content card, no green card glow).
 private struct CompactConnectionHeroCard: View {
     @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shieldBounceTrigger = 0
     let openProfiles: () -> Void
 
     private var isConnected: Bool { model.isConnected }
@@ -668,142 +657,195 @@ private struct CompactConnectionHeroCard: View {
             || model.tunnelStatus == .reasserting
     }
 
+    private var badgeShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 13, style: .continuous)
+    }
+
+    private var activeBadgeFill: LinearGradient {
+        LinearGradient(
+            colors: [Color.green.opacity(0.90), Color.green],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+    }
+
     var body: some View {
-        let iconRadius = SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.panelCornerRadius, inset: 6)
         Button(action: openProfiles) {
-            HStack(spacing: 12) {
+            HStack(spacing: 14) {
                 Image(systemName: isConnected ? "checkmark.shield.fill" : "shield.lefthalf.filled")
-                    .font(.system(size: 20, weight: .semibold))
-                    .symbolRenderingMode(.hierarchical)
-                    .foregroundStyle(isConnected ? .green : .secondary)
-                    .frame(width: 42, height: 42)
-                    .background(
-                        isConnected ? Color.green.opacity(0.14) : Color.primary.opacity(0.07),
-                        in: RoundedRectangle(cornerRadius: CGFloat(iconRadius), style: .continuous)
-                    )
+                    .font(.system(size: 21, weight: .semibold))
+                    .foregroundStyle(isConnected ? Color.white : .secondary)
                     .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: shieldBounceTrigger)
+                    .frame(width: 46, height: 46)
+                    .background {
+                        if isConnected {
+                            badgeShape
+                                .fill(activeBadgeFill)
+                                .overlay {
+                                    badgeShape.strokeBorder(Color.white.opacity(0.28), lineWidth: 0.75)
+                                }
+                                .shadow(color: Color.green.opacity(0.28), radius: 6, x: 0, y: 2)
+                        } else {
+                            badgeShape.fill(Color.primary.opacity(0.08))
+                        }
+                    }
+
                 VStack(alignment: .leading, spacing: 3) {
                     Text(LocalizedStringKey(model.connectionStatusLocalizationKey))
                         .font(.headline)
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
                     Text(activeProfile?.name ?? String(localized: "home.chooseProfile"))
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                Spacer()
+
+                Spacer(minLength: 4)
             }
-            .padding(14)
-            .padding(.trailing, 54)
+            .padding(.leading, 16)
+            .padding(.vertical, 14)
+            .padding(.trailing, 66)
             .contentShape(RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.panelCornerRadius), style: .continuous))
             .contentCard(cornerRadius: SurfaceMetrics.panelCornerRadius)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(InteractivePressButtonStyle(pressedScale: 0.985))
+        .onChange(of: isConnected) { _, _ in
+            if !reduceMotion {
+                shieldBounceTrigger += 1
+            }
+        }
         .overlay(alignment: .trailing) {
             Toggle("common.connect", isOn: connectionBinding)
                 .labelsHidden()
                 .toggleStyle(.switch)
                 .disabled(connectionToggleDisabled)
-                .padding(.trailing, 14)
+                .padding(.trailing, 16)
         }
-        .animation(reduceMotion ? nil : .snappy, value: isConnected)
+        .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: isConnected)
     }
 }
 
-private struct CompactConnectionsBannerCard: View {
-    @Environment(AppModel.self) private var model
+private struct CompactNavRow: View {
+    let section: HomeSection
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 IconBadge(
-                    systemName: HomeSection.connection.icon,
-                    tint: HomeSection.connection.tint,
-                    size: 36,
-                    iconSize: 18,
-                    cornerRadius: SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.panelCornerRadius, inset: 7)
-                )
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(HomeSection.connection.titleKey)
-                        .font(.subheadline.weight(.semibold))
-                    if let activeName = model.snapshot.activeProfile?.name {
-                        Text(activeName)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    } else {
-                        Text(LocalizedStringKey("home.chooseProfile"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                }
-                Spacer()
-                if model.isConnected, !model.connectionActivities.isEmpty {
-                    StatusPill(verbatim: "\(model.connectionActivities.count)", tint: HomeSection.connection.tint)
-                        .equatable()
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.tertiary)
-            }
-            .padding(14)
-            .contentShape(RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.panelCornerRadius), style: .continuous))
-            .contentCard(cornerRadius: SurfaceMetrics.panelCornerRadius)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-private struct CompactFeatureTile: View {
-    @Environment(AppModel.self) private var model
-    let section: HomeSection
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 10) {
-                IconBadge(
                     systemName: section.icon,
                     tint: section.tint,
                     size: 34,
-                    iconSize: section == .tools ? 15 : 17,
-                    cornerRadius: SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.panelCornerRadius, inset: 8)
+                    iconSize: section == .tools ? 15 : 16,
+                    cornerRadius: 10
                 )
 
-                Spacer(minLength: 0)
-
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text(section.titleKey)
-                        .font(.subheadline.weight(.semibold))
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
-                    valueText
-                        .font(.caption.monospacedDigit().weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    CompactSectionSubtitle(section: section)
                 }
+
+                Spacer(minLength: 8)
+
+                CompactSectionTrailing(section: section)
+
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
             }
-            .padding(14)
-            .frame(maxWidth: .infinity, minHeight: 104, maxHeight: 104, alignment: .topLeading)
-            .contentShape(RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.panelCornerRadius), style: .continuous))
-            .contentCard(cornerRadius: SurfaceMetrics.panelCornerRadius)
+            .surfaceRow()
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(SurfaceRowButtonStyle())
+    }
+}
+
+/// Narrow observable subtitle leaf for compact Home rows.
+private struct CompactSectionSubtitle: View {
+    @Environment(AppModel.self) private var model
+    let section: HomeSection
+
+    var body: some View {
+        subtitleText
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
     }
 
-    private var valueText: Text {
+    private var subtitleText: Text {
         switch section {
+        case .connection:
+            Text("home.connectionsHint")
+        case .profiles:
+            if let activeName = model.snapshot.activeProfile?.name {
+                Text(activeName)
+            } else {
+                Text("home.profilesSubtitle")
+            }
         case .overrides:
-            Text(LocalizedStringKey(model.snapshot.overrides.mode.localizationKey))
+            Text("home.overridesSubtitle")
         case .externalResources:
-            Text(verbatim: "\(model.externalResources.count) files")
+            Text(LocalizedStringKey(model.isConnected ? "home.resources.connectedSubtitle" : "home.resources.disconnectedSubtitle"))
         case .logs:
-            Text(verbatim: "\(model.logCount) entries")
+            Text("home.logsSubtitle")
         case .tools:
-            Text(verbatim: "\(Tool.placeholderTools.count) tools")
+            Text("home.toolsSubtitle")
         default:
             Text(verbatim: "")
         }
+    }
+}
+
+/// Narrow observable trailing pill for compact Home rows so live updates only redraw one badge.
+private struct CompactSectionTrailing: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.colorScheme) private var colorScheme
+    let section: HomeSection
+
+    var body: some View {
+        switch section {
+        case .connection:
+            if model.isConnected, !model.connectionActivities.isEmpty {
+                StatusPill(verbatim: "\(model.connectionActivities.count)", tint: section.tint)
+                    .equatable()
+            }
+        case .profiles:
+            if !model.snapshot.profiles.isEmpty {
+                mutedPill("\(model.snapshot.profiles.count)")
+            }
+        case .overrides:
+            StatusPill(localizedKey: model.snapshot.overrides.mode.localizationKey, tint: section.tint)
+                .equatable()
+        case .externalResources:
+            if !model.externalResources.isEmpty {
+                mutedPill("\(model.externalResources.count)")
+            }
+        case .logs:
+            if model.logCount > 0 {
+                mutedPill("\(model.logCount)")
+            }
+        case .tools:
+            mutedPill("\(Tool.placeholderTools.count)")
+        default:
+            EmptyView()
+        }
+    }
+
+    private func mutedPill(_ value: String) -> some View {
+        Text(verbatim: value)
+            .font(.caption2.monospacedDigit().weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6.5)
+            .padding(.vertical, 2)
+            .background(
+                Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.06),
+                in: Capsule()
+            )
     }
 }
 #endif

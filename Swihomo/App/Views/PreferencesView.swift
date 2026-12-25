@@ -339,13 +339,11 @@ private struct PacketTunnelSettingsSection: View {
                 title: Text("preferences.packetTunnel.ipStack"),
                 description: Text("preferences.packetTunnel.ipStack.description")
             ) {
-                Picker("preferences.packetTunnel.ipStack", selection: packetTunnelIPStackBinding) {
-                    ForEach(PacketTunnelIPStack.allCases) { stack in
-                        Text(verbatim: stack.displayName).tag(stack)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
+                SettingsMenuPicker(
+                    "preferences.packetTunnel.ipStack",
+                    selection: packetTunnelIPStackBinding,
+                    options: PacketTunnelIPStack.allCases.map { ($0, Text(verbatim: $0.displayName)) }
+                )
             }
             .surfaceRow()
 
@@ -356,13 +354,11 @@ private struct PacketTunnelSettingsSection: View {
                     title: Text("preferences.packetTunnel.congestionController"),
                     description: Text("preferences.packetTunnel.congestionController.description")
                 ) {
-                    Picker("preferences.packetTunnel.congestionController", selection: $packetTunnelCongestionController) {
-                        ForEach(PacketTunnelCongestionController.allCases) { controller in
-                            Text(verbatim: controller.displayName).tag(controller)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
+                    SettingsMenuPicker(
+                        "preferences.packetTunnel.congestionController",
+                        selection: $packetTunnelCongestionController,
+                        options: PacketTunnelCongestionController.allCases.map { ($0, Text(verbatim: $0.displayName)) }
+                    )
                 }
                 .surfaceRow()
             }

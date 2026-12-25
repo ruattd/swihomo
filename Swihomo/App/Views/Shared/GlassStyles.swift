@@ -66,6 +66,59 @@ struct SectionHeaderLabel: View {
     }
 }
 
+/// Single-line menu picker used across settings rows so iOS renders multi-word values
+/// like "System Default" cleanly on one line without UIKit baseline drift.
+struct SettingsMenuPicker<Selection: Hashable>: View {
+    let title: LocalizedStringKey
+    @Binding var selection: Selection
+    let options: [(value: Selection, label: Text)]
+
+    init(_ title: LocalizedStringKey, selection: Binding<Selection>, options: [(Selection, Text)]) {
+        self.title = title
+        self._selection = selection
+        self.options = options.map { (value: $0.0, label: $0.1) }
+    }
+
+    private var selectedLabel: Text {
+        options.first(where: { $0.value == selection })?.label ?? Text(verbatim: "")
+    }
+
+    var body: some View {
+        #if os(iOS)
+        Menu {
+            Picker(title, selection: $selection) {
+                ForEach(options, id: \.value) { option in
+                    option.label.tag(option.value)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 5) {
+                selectedLabel
+                    .lineLimit(1)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.caption2.weight(.semibold))
+            }
+            .foregroundStyle(Color.accentColor)
+            .fixedSize(horizontal: true, vertical: true)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(selectedLabel)
+        #else
+        Picker(title, selection: $selection) {
+            ForEach(options, id: \.value) { option in
+                option.label.tag(option.value)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize()
+        #endif
+    }
+}
+
 /// Settings-row picker laid out cleanly inside `SurfaceSection` with an explicit menu style
 /// so press-and-hold stays native on both platforms.
 struct SettingsPickerRow<Selection: Hashable>: View {
@@ -80,16 +133,15 @@ struct SettingsPickerRow<Selection: Hashable>: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(alignment: .center, spacing: 12) {
             Text(title)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            Picker(title, selection: $selection) {
-                ForEach(options, id: \.value) { option in
-                    option.label.tag(option.value)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.menu)
+            SettingsMenuPicker(
+                title,
+                selection: $selection,
+                options: options.map { ($0.value, $0.label) }
+            )
         }
     }
 }
@@ -294,6 +346,21 @@ struct InteractivePressButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.92 : 1.0)
             .animation(
                 reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.78),
+                value: configuration.isPressed
+            )
+    }
+}
+
+/// Subtle native-feeling highlight and gentle spring press for clickable rows inside `SurfaceSection`.
+struct SurfaceRowButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color.primary.opacity(0.06) : Color.clear)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.992 : 1.0)
+            .animation(
+                reduceMotion ? nil : .spring(response: 0.22, dampingFraction: 0.80),
                 value: configuration.isPressed
             )
     }

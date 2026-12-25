@@ -155,7 +155,7 @@ struct OverridesView: View {
     private var basicSection: some View {
         SurfaceSection {
             VStack(alignment: .leading, spacing: 4) {
-                SectionHeaderLabel("overrides.basicSettings", systemImage: "slider.horizontal.3", tint: .pink)
+                SectionHeaderLabel("overrides.basicSettings", systemImage: "slider.horizontal.3", tint: .mint)
                 Text("overrides.basicSettings.description")
                     .font(.caption)
                     .foregroundStyle(.secondary)
