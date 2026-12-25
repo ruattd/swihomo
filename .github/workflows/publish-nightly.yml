@@ -89,7 +89,7 @@ jobs:
 
   cleanup-artifact:
     name: Delete signed packages artifact
-    if: ${{ always() }}
+    if: ${{ !cancelled() && (needs.publish.result == 'success' || needs.publish.result == 'failure') }}
     needs:
       - build
       - publish
