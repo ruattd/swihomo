@@ -5,86 +5,46 @@ import AppKit
 import SwiftUI
 
 struct PreferencesView: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppSetting(\.appTheme) private var selectedTheme
-    @State private var systemThemeResetID = UUID()
-    @AppSetting(\.automaticallyReclaimsMemory) private var automaticallyReclaimsMemory
-    @AppSetting(\.replaceGeoDatabasesWithRulesets) private var replaceGeoDatabasesWithRulesets
-    @AppSetting(\.realtimeDelayTest) private var realtimeDelayTest
-    @AppSetting(\.delayTestMaxConcurrency) private var delayTestMaxConcurrency
-    @AppSetting(\.autoCollapseProxyGroups) private var autoCollapseProxyGroups
-    @AppSetting(\.subscriptionInfoDisplay) private var subscriptionInfoDisplay
-    @AppSetting(\.showsMenuBar) private var showsMenuBar
-    @AppSetting(\.menuBarDisplay) private var menuBarDisplay
-    @AppSetting(\.appLogLevel) private var appLogLevel
-    @AppSetting(\.appLanguage) private var selectedLanguage
-    @AppSetting(\.packetTunnelBypassesPrivateNetworks) private var packetTunnelBypassesPrivateNetworks
-    @AppSetting(\.packetTunnelBypassAPNs) private var packetTunnelBypassAPNs
-    @AppSetting(\.packetTunnelExcludeCellularServices) private var packetTunnelExcludeCellularServices
-    @AppSetting(\.packetTunnelIncludeAllNetworks) private var packetTunnelIncludeAllNetworks
-    @AppSetting(\.packetTunnelBypassCIDRs) private var packetTunnelBypassCIDRs
-    @AppSetting(\.packetTunnelMTU) private var packetTunnelMTU
-    @AppSetting(\.packetTunnelCustomDNSServers) private var packetTunnelCustomDNSServers
-    @AppSetting(\.packetTunnelIPv6Enabled) private var packetTunnelIPv6Enabled
-    @AppSetting(\.packetTunnelIPStack) private var packetTunnelIPStack
-    @AppSetting(\.packetTunnelCongestionController) private var packetTunnelCongestionController
-    @State private var packetTunnelMTUInput: String?
 #if os(iOS)
     @State private var editorPath: [CompactRoute] = []
     @Environment(\.pushCompactRoute) private var pushCompactRoute
-#endif
-#if os(macOS)
-    @State private var editingPacketTunnelField: PacketTunnelTextField?
-    @AppSetting(\.hidesDockIcon) private var hidesDockIcon
 #endif
 
     var body: some View {
 #if os(iOS)
         EditorPageHost(path: $editorPath) {
-            Form {
-                appearanceSettings
-                applicationSettings
-                packetTunnelSettings
-                memoryManagementSettings
+            PageScrollContainer {
+                AppearanceSettingsSection()
+                ApplicationSettingsSection()
+                PacketTunnelSettingsSection(openEditor: openEditor)
+                ExperimentalSettingsSection()
             }
-            .formStyle(.grouped)
-            .uniformTopScrollEdge()
             .detailPageTitle("navigation.preferences")
         } destination: { route in
             Self.editorDestination(
                 route,
-                model: model,
                 push: { editorPath.append($0) },
                 pop: { editorPath.removeLast() }
             )
         }
 #else
-        Form {
-            appearanceSettings
-#if os(macOS)
-            menuBarSettings
-#endif
-            applicationSettings
-            packetTunnelSettings
-            memoryManagementSettings
+        PageScrollContainer {
+            AppearanceSettingsSection()
+            MenuBarSettingsSection()
+            ApplicationSettingsSection()
+            PacketTunnelSettingsSection()
+            ExperimentalSettingsSection()
         }
-        .formStyle(.grouped)
-        .uniformTopScrollEdge()
         .detailPageTitle("navigation.preferences")
 #endif
     }
+
     @MainActor @ViewBuilder
     static func editorDestination(
         _ route: CompactRoute,
-        model: AppModel,
         push: @escaping (CompactRoute) -> Void,
         pop: @escaping () -> Void
     ) -> some View {
-        @AppSetting(\.packetTunnelCustomDNSServers) var packetTunnelCustomDNSServers
-        @AppSetting(\.packetTunnelBypassCIDRs) var packetTunnelBypassCIDRs
-
         switch route {
         case .packetTunnelEditor(let field):
             switch field {
@@ -92,14 +52,14 @@ struct PreferencesView: View {
                 PacketTunnelTextEditor(
                     titleKey: "preferences.packetTunnel.customDNS",
                     descriptionKey: "preferences.packetTunnel.customDNS.description",
-                    text: $packetTunnelCustomDNSServers,
+                    text: SettingsStore.shared.binding(\.packetTunnelCustomDNSServers),
                     minHeight: 220
                 )
             case .bypassIPRanges:
                 PacketTunnelTextEditor(
                     titleKey: "preferences.packetTunnel.bypassIPRanges",
                     descriptionKey: "preferences.packetTunnel.bypassIPRanges.description",
-                    text: $packetTunnelBypassCIDRs,
+                    text: SettingsStore.shared.binding(\.packetTunnelBypassCIDRs),
                     minHeight: 240
                 )
             }
@@ -107,6 +67,7 @@ struct PreferencesView: View {
             EmptyView()
         }
     }
+
 #if os(iOS)
     private func openEditor(_ route: CompactRoute) {
         if let pushCompactRoute {
@@ -116,94 +77,147 @@ struct PreferencesView: View {
         }
     }
 #endif
+}
 
-    private var appearanceSettings: some View {
-        Section {
-            if horizontalSizeClass == .compact {
-                Picker("preferences.appearance.title", selection: $selectedTheme) {
-                    ForEach(AppTheme.allCases) { theme in
-                        Text(theme.titleKey).tag(theme)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-            } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 12) {
-                        themeOptions
-                    }
+private struct AppearanceSettingsSection: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppSetting(\.appTheme) private var selectedTheme
+    @State private var systemThemeResetID = UUID()
 
-                    VStack(spacing: 12) {
-                        themeOptions
-                    }
-                }
-            }
-        } header: {
-            VStack(alignment: .leading, spacing: 6) {
-                SectionHeaderLabel("preferences.appearance.title", systemImage: "paintpalette")
+    var body: some View {
+        SurfaceSection {
+            VStack(alignment: .leading, spacing: 4) {
+                SectionHeaderLabel("preferences.appearance.title", systemImage: "paintpalette", tint: .blue)
                 Text("preferences.appearance.description")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-        }
-    }
-
-    private var memoryManagementSettings: some View {
-        Section {
-            PreferenceRow(
-                title: Text("preferences.experimental.autoReclaimMemory"),
-                description: Text("preferences.experimental.autoReclaimMemory.description")
-            ) {
-                Toggle("preferences.experimental.autoReclaimMemory", isOn: $automaticallyReclaimsMemory)
-                    .labelsHidden()
-            }
-
-            PreferenceRow(
-                title: Text("preferences.experimental.replaceGeoDatabases"),
-                description: Text("preferences.experimental.replaceGeoDatabases.description")
-            ) {
-                Toggle("preferences.experimental.replaceGeoDatabases", isOn: $replaceGeoDatabasesWithRulesets)
-                    .labelsHidden()
-            }
-
-            PreferenceRow(
-                title: Text("preferences.experimental.realtimeDelayTest"),
-                description: Text("preferences.experimental.realtimeDelayTest.description")
-            ) {
-                Toggle("preferences.experimental.realtimeDelayTest", isOn: $realtimeDelayTest)
-                    .labelsHidden()
-            }
-
-            PreferenceRow(
-                title: Text("preferences.experimental.delayTestConcurrency"),
-                description: Text("preferences.experimental.delayTestConcurrency.description")
-            ) {
-                HStack(spacing: 6) {
-                    TextField("preferences.experimental.delayTestConcurrency", value: $delayTestMaxConcurrency, format: .number.grouping(.never))
-                        .labelsHidden()
-                        .font(.body.monospacedDigit())
-                        .multilineTextAlignment(.trailing)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 50)
-#if os(iOS)
-                        .keyboardType(.numberPad)
-#endif
-                        .onChange(of: delayTestMaxConcurrency) { _, value in
-                            delayTestMaxConcurrency = min(max(value, 1), 32)
+        } content: {
+            Group {
+                if horizontalSizeClass == .compact {
+                    Picker("preferences.appearance.title", selection: $selectedTheme) {
+                        ForEach(AppTheme.allCases) { theme in
+                            Text(theme.titleKey).tag(theme)
                         }
-                    Stepper("preferences.experimental.delayTestConcurrency", value: $delayTestMaxConcurrency, in: 1...32)
-                        .labelsHidden()
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 12) {
+                            themeOptions
+                        }
+
+                        VStack(spacing: 12) {
+                            themeOptions
+                        }
+                    }
                 }
             }
-            .disabled(!realtimeDelayTest)
-        } header: {
-            SectionHeaderLabel("preferences.experimental", systemImage: "flask")
+            .padding(14)
         }
     }
 
-    private var applicationSettings: some View {
-        Section {
-            VStack(alignment: .leading, spacing: 6) {
+    @ViewBuilder
+    private var themeOptions: some View {
+        ForEach(AppTheme.allCases) { theme in
+            ThemeOptionCard(
+                theme: theme,
+                isSelected: selectedTheme == theme
+            ) {
+                selectTheme(theme)
+            }
+            .equatable()
+        }
+    }
+
+    private func selectTheme(_ theme: AppTheme) {
+        #if os(macOS)
+        let resetID = UUID()
+        systemThemeResetID = resetID
+
+        guard theme == .system, selectedTheme != .system else {
+            selectedTheme = theme
+            return
+        }
+
+        let systemTheme = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? AppTheme.dark
+            : AppTheme.light
+        selectedTheme = systemTheme
+        DispatchQueue.main.async {
+            guard systemThemeResetID == resetID else { return }
+            selectedTheme = .system
+        }
+        #else
+        selectedTheme = theme
+        #endif
+    }
+}
+
+#if os(macOS)
+private struct MenuBarSettingsSection: View {
+    @AppSetting(\.showsMenuBar) private var showsMenuBar
+    @AppSetting(\.menuBarDisplay) private var menuBarDisplay
+    @AppSetting(\.hidesDockIcon) private var hidesDockIcon
+
+    var body: some View {
+        SurfaceSection {
+            SectionHeaderLabel("preferences.menuBar.title", systemImage: "menubar.rectangle", tint: .indigo)
+        } content: {
+            PreferenceRow(title: Text("preferences.menuBar.show")) {
+                Toggle("preferences.menuBar.show", isOn: $showsMenuBar)
+                    .labelsHidden()
+            }
+            .surfaceRow()
+
+            SurfaceDivider()
+
+            PreferenceRow(
+                title: Text("preferences.menuBar.display"),
+                description: menuBarDisplay == .icon
+                    ? Text("preferences.menuBar.display.iconOnlyDescription")
+                    : nil
+            ) {
+                Picker("preferences.menuBar.display", selection: $menuBarDisplay) {
+                    ForEach(MenuBarDisplay.allCases) { display in
+                        Text(display.titleKey).tag(display)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+            }
+            .surfaceRow()
+            .disabled(!showsMenuBar)
+
+            SurfaceDivider()
+
+            PreferenceRow(
+                title: Text("preferences.menuBar.hideDockIcon"),
+                description: showsMenuBar ? nil : Text("preferences.menuBar.hideDockIcon.description")
+            ) {
+                Toggle("preferences.menuBar.hideDockIcon", isOn: $hidesDockIcon)
+                    .labelsHidden()
+            }
+            .surfaceRow()
+            .disabled(!showsMenuBar)
+        }
+    }
+}
+#endif
+
+private struct ApplicationSettingsSection: View {
+    @AppSetting(\.appLogLevel) private var appLogLevel
+    @AppSetting(\.appLanguage) private var selectedLanguage
+    @AppSetting(\.autoCollapseProxyGroups) private var autoCollapseProxyGroups
+    @AppSetting(\.subscriptionInfoDisplay) private var subscriptionInfoDisplay
+
+    var body: some View {
+        SurfaceSection {
+            SectionHeaderLabel("preferences.application.title", systemImage: "app.badge", tint: .teal)
+        } content: {
+            VStack(alignment: .leading, spacing: 5) {
                 SettingsPickerRow(
                     "preferences.application.logLevel",
                     selection: $appLogLevel,
@@ -213,6 +227,9 @@ struct PreferencesView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            .surfaceRow()
+
+            SurfaceDivider()
 
             SettingsPickerRow(
                 "preferences.application.language",
@@ -225,6 +242,9 @@ struct PreferencesView: View {
                     }
                 }
             )
+            .surfaceRow()
+
+            SurfaceDivider()
 
             PreferenceRow(
                 title: Text("preferences.application.autoCollapseProxyGroups"),
@@ -233,19 +253,49 @@ struct PreferencesView: View {
                 Toggle("preferences.application.autoCollapseProxyGroups", isOn: $autoCollapseProxyGroups)
                     .labelsHidden()
             }
+            .surfaceRow()
+
+            SurfaceDivider()
 
             SettingsPickerRow(
                 "preferences.application.showSubscriptionInfo",
                 selection: $subscriptionInfoDisplay,
                 options: SubscriptionInfoDisplay.allCases.map { ($0, Text(LocalizedStringKey($0.localizationKey))) }
             )
-        } header: {
-            SectionHeaderLabel("preferences.application.title", systemImage: "app.badge")
+            .surfaceRow()
         }
     }
+}
 
-    private var packetTunnelSettings: some View {
-        Section {
+private struct PacketTunnelSettingsSection: View {
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppSetting(\.packetTunnelBypassesPrivateNetworks) private var packetTunnelBypassesPrivateNetworks
+    @AppSetting(\.packetTunnelBypassAPNs) private var packetTunnelBypassAPNs
+    @AppSetting(\.packetTunnelExcludeCellularServices) private var packetTunnelExcludeCellularServices
+    @AppSetting(\.packetTunnelIncludeAllNetworks) private var packetTunnelIncludeAllNetworks
+    @AppSetting(\.packetTunnelBypassCIDRs) private var packetTunnelBypassCIDRs
+    @AppSetting(\.packetTunnelMTU) private var packetTunnelMTU
+    @AppSetting(\.packetTunnelCustomDNSServers) private var packetTunnelCustomDNSServers
+    @AppSetting(\.packetTunnelIPv6Enabled) private var packetTunnelIPv6Enabled
+    @AppSetting(\.packetTunnelIPStack) private var packetTunnelIPStack
+    @AppSetting(\.packetTunnelCongestionController) private var packetTunnelCongestionController
+    @State private var packetTunnelMTUInput: String?
+#if os(macOS)
+    @State private var editingPacketTunnelField: PacketTunnelTextField?
+#else
+    let openEditor: (CompactRoute) -> Void
+#endif
+
+    var body: some View {
+        SurfaceSection {
+            VStack(alignment: .leading, spacing: 4) {
+                SectionHeaderLabel("preferences.packetTunnel.title", systemImage: "point.3.connected.trianglepath.dotted", tint: .orange)
+                Text("preferences.packetTunnel.reconnectDescription")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } content: {
             PreferenceRow(
                 title: Text(verbatim: SharedText.mtu),
                 description: Text("preferences.packetTunnel.mtu.description"),
@@ -270,6 +320,9 @@ struct PreferencesView: View {
                         validatePacketTunnelMTUInput()
                     }
             }
+            .surfaceRow()
+
+            SurfaceDivider()
 
             PreferenceRow(
                 title: Text("preferences.packetTunnel.routeIPv6"),
@@ -278,6 +331,9 @@ struct PreferencesView: View {
                 Toggle("preferences.packetTunnel.routeIPv6", isOn: $packetTunnelIPv6Enabled)
                     .labelsHidden()
             }
+            .surfaceRow()
+
+            SurfaceDivider()
 
             PreferenceRow(
                 title: Text("preferences.packetTunnel.ipStack"),
@@ -291,8 +347,11 @@ struct PreferencesView: View {
                 .labelsHidden()
                 .pickerStyle(.menu)
             }
+            .surfaceRow()
 
             if packetTunnelIPStack == .mipstack {
+                SurfaceDivider()
+
                 PreferenceRow(
                     title: Text("preferences.packetTunnel.congestionController"),
                     description: Text("preferences.packetTunnel.congestionController.description")
@@ -305,7 +364,10 @@ struct PreferencesView: View {
                     .labelsHidden()
                     .pickerStyle(.menu)
                 }
+                .surfaceRow()
             }
+
+            SurfaceDivider()
 
             packetTunnelEditorSection(
                 titleKey: "preferences.packetTunnel.customDNS",
@@ -314,6 +376,9 @@ struct PreferencesView: View {
                 minHeight: 100,
                 field: .customDNS
             )
+            .surfaceRow()
+
+            SurfaceDivider()
 
             PreferenceRow(
                 title: Text("preferences.packetTunnel.includeAllNetworks"),
@@ -322,8 +387,11 @@ struct PreferencesView: View {
                 Toggle("preferences.packetTunnel.includeAllNetworks", isOn: packetTunnelIncludeAllNetworksBinding)
                     .labelsHidden()
             }
+            .surfaceRow()
 
             if packetTunnelIncludeAllNetworks {
+                SurfaceDivider()
+
                 PreferenceRow(
                     title: Text("preferences.packetTunnel.excludeCellularServices"),
                     description: Text("preferences.packetTunnel.excludeCellularServices.description")
@@ -331,6 +399,9 @@ struct PreferencesView: View {
                     Toggle("preferences.packetTunnel.excludeCellularServices", isOn: $packetTunnelExcludeCellularServices)
                         .labelsHidden()
                 }
+                .surfaceRow()
+
+                SurfaceDivider()
 
                 PreferenceRow(
                     title: Text("preferences.packetTunnel.bypassLocalNetworks"),
@@ -339,6 +410,9 @@ struct PreferencesView: View {
                     Toggle("preferences.packetTunnel.bypassLocalNetworks", isOn: $packetTunnelBypassesPrivateNetworks)
                         .labelsHidden()
                 }
+                .surfaceRow()
+
+                SurfaceDivider()
 
                 PreferenceRow(
                     title: Text("preferences.packetTunnel.bypassAPNs"),
@@ -347,7 +421,10 @@ struct PreferencesView: View {
                     Toggle("preferences.packetTunnel.bypassAPNs", isOn: $packetTunnelBypassAPNs)
                         .labelsHidden()
                 }
+                .surfaceRow()
             }
+
+            SurfaceDivider()
 
             packetTunnelEditorSection(
                 titleKey: "preferences.packetTunnel.bypassIPRanges",
@@ -356,13 +433,7 @@ struct PreferencesView: View {
                 minHeight: 120,
                 field: .bypassIPRanges
             )
-        } header: {
-            VStack(alignment: .leading, spacing: 6) {
-                SectionHeaderLabel("preferences.packetTunnel.title", systemImage: "point.3.connected.trianglepath.dotted")
-                Text("preferences.packetTunnel.reconnectDescription")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+            .surfaceRow()
         }
 #if os(macOS)
         .sheet(item: $editingPacketTunnelField) { field in
@@ -388,8 +459,7 @@ struct PreferencesView: View {
 #endif
     }
 
-    // Animated setters: the dependent rows below expand/collapse by height, and
-    // the animation must wrap the settings write or the rows jump abruptly.
+    // Animated setters: dependent rows expand/collapse smoothly.
     private var packetTunnelIPStackBinding: Binding<PacketTunnelIPStack> {
         Binding(
             get: { packetTunnelIPStack },
@@ -467,7 +537,7 @@ struct PreferencesView: View {
                     } label: {
                         Label("preferences.packetTunnel.edit", systemImage: "pencil")
                     }
-                    .buttonStyle(.bordered)
+                    .contentActionButton()
                 }
             } else {
                 MultilineCodeEditor(text: text, minHeight: minHeight)
@@ -495,77 +565,76 @@ struct PreferencesView: View {
         let suffix = nonEmptyLines.count > 3 ? ", …" : ""
         return Text(verbatim: preview + suffix)
     }
+}
 
-    @ViewBuilder
-    private var themeOptions: some View {
-        ForEach(AppTheme.allCases) { theme in
-            ThemeOptionCard(
-                theme: theme,
-                isSelected: selectedTheme == theme
-            ) {
-                selectTheme(theme)
-            }
-        }
-    }
+private struct ExperimentalSettingsSection: View {
+    @AppSetting(\.automaticallyReclaimsMemory) private var automaticallyReclaimsMemory
+    @AppSetting(\.replaceGeoDatabasesWithRulesets) private var replaceGeoDatabasesWithRulesets
+    @AppSetting(\.realtimeDelayTest) private var realtimeDelayTest
+    @AppSetting(\.delayTestMaxConcurrency) private var delayTestMaxConcurrency
 
-
-    private func selectTheme(_ theme: AppTheme) {
-        #if os(macOS)
-        let resetID = UUID()
-        systemThemeResetID = resetID
-
-        guard theme == .system, selectedTheme != .system else {
-            selectedTheme = theme
-            return
-        }
-
-        let systemTheme = NSApplication.shared.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? AppTheme.dark
-            : AppTheme.light
-        selectedTheme = systemTheme
-        DispatchQueue.main.async {
-            guard systemThemeResetID == resetID else { return }
-            selectedTheme = .system
-        }
-        #else
-        selectedTheme = theme
-        #endif
-    }
-
-#if os(macOS)
-    private var menuBarSettings: some View {
-        Section {
-            Toggle("preferences.menuBar.show", isOn: $showsMenuBar)
-
+    var body: some View {
+        SurfaceSection {
+            SectionHeaderLabel("preferences.experimental", systemImage: "flask", tint: .purple)
+        } content: {
             PreferenceRow(
-                title: Text("preferences.menuBar.display"),
-                description: menuBarDisplay == .icon
-                    ? Text("preferences.menuBar.display.iconOnlyDescription")
-                    : nil
+                title: Text("preferences.experimental.autoReclaimMemory"),
+                description: Text("preferences.experimental.autoReclaimMemory.description")
             ) {
-                Picker("preferences.menuBar.display", selection: $menuBarDisplay) {
-                    ForEach(MenuBarDisplay.allCases) { display in
-                        Text(display.titleKey).tag(display)
-                    }
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-            }
-            .disabled(!showsMenuBar)
-
-            PreferenceRow(
-                title: Text("preferences.menuBar.hideDockIcon"),
-                description: showsMenuBar ? nil : Text("preferences.menuBar.hideDockIcon.description")
-            ) {
-                Toggle("preferences.menuBar.hideDockIcon", isOn: $hidesDockIcon)
+                Toggle("preferences.experimental.autoReclaimMemory", isOn: $automaticallyReclaimsMemory)
                     .labelsHidden()
             }
-            .disabled(!showsMenuBar)
-        } header: {
-            SectionHeaderLabel("preferences.menuBar.title", systemImage: "menubar.rectangle")
+            .surfaceRow()
+
+            SurfaceDivider()
+
+            PreferenceRow(
+                title: Text("preferences.experimental.replaceGeoDatabases"),
+                description: Text("preferences.experimental.replaceGeoDatabases.description")
+            ) {
+                Toggle("preferences.experimental.replaceGeoDatabases", isOn: $replaceGeoDatabasesWithRulesets)
+                    .labelsHidden()
+            }
+            .surfaceRow()
+
+            SurfaceDivider()
+
+            PreferenceRow(
+                title: Text("preferences.experimental.realtimeDelayTest"),
+                description: Text("preferences.experimental.realtimeDelayTest.description")
+            ) {
+                Toggle("preferences.experimental.realtimeDelayTest", isOn: $realtimeDelayTest)
+                    .labelsHidden()
+            }
+            .surfaceRow()
+
+            SurfaceDivider()
+
+            PreferenceRow(
+                title: Text("preferences.experimental.delayTestConcurrency"),
+                description: Text("preferences.experimental.delayTestConcurrency.description")
+            ) {
+                HStack(spacing: 6) {
+                    TextField("preferences.experimental.delayTestConcurrency", value: $delayTestMaxConcurrency, format: .number.grouping(.never))
+                        .labelsHidden()
+                        .font(.body.monospacedDigit())
+                        .multilineTextAlignment(.trailing)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 50)
+#if os(iOS)
+                        .keyboardType(.numberPad)
+#endif
+                        .onChange(of: delayTestMaxConcurrency) { _, value in
+                            delayTestMaxConcurrency = min(max(value, 1), 32)
+                        }
+                    Stepper("preferences.experimental.delayTestConcurrency", value: $delayTestMaxConcurrency, in: 1...32)
+                        .labelsHidden()
+                }
+            }
+            .surfaceRow()
+            .disabled(!realtimeDelayTest)
         }
     }
-#endif
 }
 
 enum PacketTunnelTextField: String, Identifiable {
@@ -583,16 +652,16 @@ struct PacketTunnelTextEditor: View {
     let minHeight: CGFloat
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(descriptionKey)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+        PageScrollContainer(maxWidth: 680, spacing: 14) {
+            Text(descriptionKey)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
 
+            SurfaceSection {
                 MultilineCodeEditor(text: $text, minHeight: minHeight)
+                    .padding(12)
             }
-            .padding(20)
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .navigationTitle(Text(titleKey))
         .toolbar {

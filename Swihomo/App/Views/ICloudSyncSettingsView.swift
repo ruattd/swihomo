@@ -14,20 +14,16 @@ struct ICloudSyncSettingsView: View {
     @AppSetting(\.iCloudSyncProfiles) private var syncProfiles
     @AppSetting(\.iCloudSyncOverrides) private var syncOverrides
     @State private var showingDeleteConfirmation = false
-    @ObservedObject private var syncController = SettingsSyncController.shared
-    @ObservedObject private var statusStore = SyncStatusStore.shared
+    private let syncController = SettingsSyncController.shared
 
     var body: some View {
         formContent
-            #if os(iOS)
-            .uniformTopScrollEdge()
-            #endif
             .detailPageTitle("tools.iCloudSync")
     }
 
     private var formContent: some View {
-        Form {
-            Section {
+        PageScrollContainer {
+            SurfaceSection {
                 PreferenceRow(
                     title: Text("tools.iCloudSync"),
                     description: Text("icloudSync.master.description")
@@ -35,62 +31,59 @@ struct ICloudSyncSettingsView: View {
                     Toggle("tools.iCloudSync", isOn: $iCloudSyncEnabled)
                         .labelsHidden()
                 }
+                .surfaceRow()
             }
 
-            Section {
-                statusRow(title: "icloudSync.status.preferences", event: statusStore.preferencesEvent)
-                statusRow(title: "icloudSync.status.profiles", event: statusStore.profilesEvent)
-
-                Button("icloudSync.syncNow") {
-                    syncController.syncNow()
-                }
-                .disabled(!iCloudSyncEnabled)
-            } header: {
-                SectionHeaderLabel("icloudSync.status", systemImage: "clock.arrow.circlepath")
-            }
+            ICloudSyncStatusSection(iCloudSyncEnabled: iCloudSyncEnabled)
 
             if iCloudSyncEnabled {
-                Section {
+                SurfaceSection {
+                    SectionHeaderLabel("icloudSync.area.preferences", systemImage: "gearshape", tint: .blue)
+                } content: {
                     categoryRow(
                         titleKey: "icloudSync.category.general",
                         descriptionKey: "icloudSync.category.general.description",
                         isOn: $syncGeneral
                     )
+                    SurfaceDivider()
                     categoryRow(
                         titleKey: "icloudSync.category.sorting",
                         descriptionKey: "icloudSync.category.sorting.description",
                         isOn: $syncSorting
                     )
+                    SurfaceDivider()
                     categoryRow(
                         titleKey: "icloudSync.category.network",
                         descriptionKey: "icloudSync.category.network.description",
                         isOn: $syncNetwork
                     )
+                    SurfaceDivider()
                     categoryRow(
                         titleKey: "icloudSync.category.experimental",
                         descriptionKey: "icloudSync.category.experimental.description",
                         isOn: $syncExperimental
                     )
-                } header: {
-                    SectionHeaderLabel("icloudSync.area.preferences", systemImage: "gearshape")
                 }
 
-                Section {
+                SurfaceSection {
+                    SectionHeaderLabel("icloudSync.area.profiles", systemImage: "doc.text", tint: .indigo)
+                } content: {
                     categoryRow(
                         titleKey: "icloudSync.category.profiles",
                         descriptionKey: "icloudSync.category.profiles.description",
                         isOn: $syncProfiles
                     )
+                    SurfaceDivider()
                     categoryRow(
                         titleKey: "icloudSync.category.overrides",
                         descriptionKey: "icloudSync.category.overrides.description",
                         isOn: $syncOverrides
                     )
-                } header: {
-                    SectionHeaderLabel("icloudSync.area.profiles", systemImage: "doc.text")
                 }
 
-                Section {
+                SurfaceSection {
+                    SectionHeaderLabel("icloudSync.dangerZone", systemImage: "exclamationmark.triangle", tint: .red)
+                } content: {
                     PreferenceRow(
                         title: Text("icloudSync.deleteData"),
                         description: Text("icloudSync.deleteData.description")
@@ -98,14 +91,12 @@ struct ICloudSyncSettingsView: View {
                         Button("icloudSync.deleteData", role: .destructive) {
                             showingDeleteConfirmation = true
                         }
-                        .labelsHidden()
+                        .contentActionButton()
                     }
-                } header: {
-                    SectionHeaderLabel("icloudSync.dangerZone", systemImage: "exclamationmark.triangle")
+                    .surfaceRow()
                 }
             }
         }
-        .formStyle(.grouped)
         .confirmationDialog(
             Text("icloudSync.deleteData.confirmationTitle"),
             isPresented: $showingDeleteConfirmation,
@@ -143,27 +134,6 @@ struct ICloudSyncSettingsView: View {
         }
     }
 
-    /// One pipeline's latest event: source label, message (red on failure),
-    /// and its timestamp.
-    private func statusRow(title: LocalizedStringKey, event: SyncStatusStore.Event?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            if let event {
-                Text(event.message)
-                    .foregroundStyle(event.isError ? Color.red : Color.primary)
-                Text(event.date.formatted(date: .numeric, time: .standard))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text("icloudSync.status.none")
-                    .foregroundStyle(.secondary)
-            }
-        }
-        .padding(.vertical, 2)
-    }
-
     private func categoryRow(
         titleKey: LocalizedStringKey,
         descriptionKey: LocalizedStringKey,
@@ -176,5 +146,60 @@ struct ICloudSyncSettingsView: View {
             Toggle(titleKey, isOn: isOn)
                 .labelsHidden()
         }
+        .surfaceRow()
+    }
+}
+
+/// Isolated status section so sync event timestamps never invalidate toggle rows.
+private struct ICloudSyncStatusSection: View {
+    let iCloudSyncEnabled: Bool
+    private let statusStore = SyncStatusStore.shared
+
+    var body: some View {
+        SurfaceSection {
+            SectionHeaderLabel("icloudSync.status", systemImage: "clock.arrow.circlepath", tint: .teal)
+        } content: {
+            statusRow(title: "icloudSync.status.preferences", event: statusStore.preferencesEvent)
+            SurfaceDivider()
+            statusRow(title: "icloudSync.status.profiles", event: statusStore.profilesEvent)
+            SurfaceDivider()
+            HStack {
+                Spacer()
+                Button {
+                    SettingsSyncController.shared.syncNow()
+                } label: {
+                    Label("icloudSync.syncNow", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .contentActionButton(prominent: true)
+                .disabled(!iCloudSyncEnabled)
+            }
+            .surfaceRow()
+        }
+    }
+
+    /// One pipeline's latest event: source label, status dot, message (red on failure),
+    /// and its timestamp.
+    private func statusRow(title: LocalizedStringKey, event: SyncStatusStore.Event?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(event == nil ? Color.secondary.opacity(0.4) : (event?.isError == true ? Color.red : Color.green))
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            if let event {
+                Text(event.message)
+                    .foregroundStyle(event.isError ? Color.red : Color.primary)
+                Text(event.date.formatted(date: .numeric, time: .standard))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("icloudSync.status.none")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .surfaceRow()
     }
 }

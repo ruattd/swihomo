@@ -3,7 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ExternalResourcesView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
+    @AppSetting(\.subscriptionInfoDisplay) private var subscriptionInfoDisplay
 #if os(macOS)
     @State private var editingResource: ExternalResource?
 #endif
@@ -15,59 +16,76 @@ struct ExternalResourcesView: View {
     @State private var showingImporter = false
 
     var body: some View {
+        let groups = model.externalResourcesByKind
+        let updatingIDs = model.updatingExternalResourceIDs
+        let isConnected = model.isConnected
+
         EditorPageHost(path: $editorPath) {
-            Form {
-                Section {
+            PageScrollContainer(spacing: 18) {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                     Text("resources.description")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentCard(cornerRadius: SurfaceMetrics.boxCornerRadius)
 
-                // Group by kind: one section per type, same-type resources as rows within it.
-                ForEach(ExternalResourceKind.allCases, id: \.self) { kind in
-                    let resources = model.externalResources.filter { $0.kind == kind }
-                    if !resources.isEmpty {
-                        Section {
-                            ForEach(resources) { resource in
-                                ExternalResourceCard(
-                                    resource: resource,
-                                    edit: {
-#if os(iOS)
-                                        openEditor(.externalResourceEditor(resource))
-#else
-                                        editingResource = resource
-#endif
-                                    },
-                                    replace: {
-                                        importedResource = resource
-                                        showingImporter = true
-                                    }
-                                )
-                            }
-                        } header: {
+                // Group by kind from precomputed buckets (zero filtering in body).
+                ForEach(groups, id: \.kind) { group in
+                    SurfaceSection {
+                        HStack(spacing: 8) {
                             SectionHeaderLabel(
-                                LocalizedStringKey(kind.localizationKey),
-                                systemImage: Self.sectionIcon(for: kind)
+                                LocalizedStringKey(group.kind.localizationKey),
+                                systemImage: Self.sectionIcon(for: group.kind),
+                                tint: Self.sectionTint(for: group.kind)
                             )
+                            Spacer()
+                            StatusPill(verbatim: "\(group.resources.count)", tint: .secondary)
+                                .equatable()
+                        }
+                    } content: {
+                        ForEach(Array(group.resources.enumerated()), id: \.element.id) { index, resource in
+                            if index > 0 {
+                                SurfaceDivider()
+                            }
+                            ExternalResourceCard(
+                                resource: resource,
+                                isUpdating: updatingIDs.contains(resource.id),
+                                isConnected: isConnected,
+                                subscriptionDisplay: subscriptionInfoDisplay,
+                                edit: {
+#if os(iOS)
+                                    openEditor(.externalResourceEditor(resource))
+#else
+                                    editingResource = resource
+#endif
+                                },
+                                replace: {
+                                    importedResource = resource
+                                    showingImporter = true
+                                }
+                            )
+                            .equatable()
                         }
                     }
                 }
             }
-            .formStyle(.grouped)
-            .compactSectionSpacing()
-            .uniformTopScrollEdge()
             .overlay {
-                if model.externalResources.isEmpty {
+                if groups.isEmpty {
                     ContentUnavailableView {
                         Label {
-                            Text(LocalizedStringKey(model.isConnected ? "resources.empty" : "resources.connectToView"))
+                            Text(LocalizedStringKey(isConnected ? "resources.empty" : "resources.connectToView"))
                         } icon: {
                             Image(systemName: "externaldrive.connected.to.line.below")
                                 .frame(height: 40)
                         }
                     } description: {
-                        Text(LocalizedStringKey(model.isConnected ? "resources.empty.description" : "resources.connectToView.description"))
+                        Text(LocalizedStringKey(isConnected ? "resources.empty.description" : "resources.connectToView.description"))
                     }
                 }
             }
@@ -143,16 +161,32 @@ private extension ExternalResourcesView {
         case .geoData: "globe.americas.fill"
         }
     }
+
+    static func sectionTint(for kind: ExternalResourceKind) -> Color {
+        switch kind {
+        case .proxyProvider: .orange
+        case .ruleProvider: .purple
+        case .geoData: .teal
+        }
+    }
 }
 
-private struct ExternalResourceCard: View {
-    @EnvironmentObject private var model: AppModel
-    @AppSetting(\.subscriptionInfoDisplay) private var subscriptionInfoDisplay
+private struct ExternalResourceCard: View, Equatable {
+    @Environment(AppModel.self) private var model
     let resource: ExternalResource
+    let isUpdating: Bool
+    let isConnected: Bool
+    let subscriptionDisplay: SubscriptionInfoDisplay
     let edit: () -> Void
     let replace: () -> Void
 
-    private var isUpdating: Bool { model.updatingExternalResourceIDs.contains(resource.id) }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.resource == rhs.resource
+            && lhs.isUpdating == rhs.isUpdating
+            && lhs.isConnected == rhs.isConnected
+            && lhs.subscriptionDisplay == rhs.subscriptionDisplay
+    }
+
     private var tint: Color {
         switch resource.kind {
         case .proxyProvider: .orange
@@ -169,44 +203,42 @@ private struct ExternalResourceCard: View {
     }
     private var subscriptionInfo: MihomoSubscriptionInfo? { resource.kind == .proxyProvider ? resource.subscriptionInfo : nil }
 
-    private var subscriptionDisplay: SubscriptionInfoDisplay {
-        subscriptionInfoDisplay
-    }
-
     var body: some View {
         cardContent
-            .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var cardContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: icon)
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(tint)
-                        .frame(width: 38, height: 38)
-                        .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .center, spacing: 12) {
+                    IconBadge(
+                        systemName: icon,
+                        tint: tint,
+                        size: 40,
+                        iconSize: 18,
+                        cornerRadius: SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.sectionCornerRadius, inset: 4)
+                    )
                     VStack(alignment: .leading, spacing: 4) {
                         Text(resource.name)
                             .font(.headline)
                             .lineLimit(1)
-                        // No kind label — the section header names the type already.
-                        HStack(spacing: 6) {
-                            Text(resource.providerType.uppercased())
+                        HStack(spacing: 5) {
+                            metadataChip(resource.providerType.uppercased())
                             if let behavior = resource.behavior, !behavior.isEmpty {
-                                Text(behavior.uppercased())
+                                metadataChip(behavior.uppercased())
                             }
                             if let format = resource.format, !format.isEmpty {
-                                Text(format.uppercased())
+                                metadataChip(format.uppercased())
                             }
                         }
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Text(LocalizedStringKey(resource.isPresent ? "resources.ready" : "resources.missing"))
-                        .font(.caption2.bold())
-                        .foregroundStyle(resource.isPresent ? .green : .orange)
+                    StatusPill(
+                        localizedKey: resource.isPresent ? "resources.ready" : "resources.missing",
+                        tint: resource.isPresent ? .green : .orange
+                    )
+                    .equatable()
                 }
 
                 VStack(alignment: .leading, spacing: 6) {
@@ -234,6 +266,12 @@ private struct ExternalResourceCard: View {
                             Spacer()
                             subscriptionSummary(subscriptionInfo, display: subscriptionDisplay)
                                 .lineLimit(1)
+                        }
+                        if let usageFraction = subscriptionInfo.usageFraction {
+                            SubscriptionUsageBar(
+                                fraction: subscriptionDisplay == .remaining ? 1 - usageFraction : usageFraction
+                            )
+                            .equatable()
                         }
                         if let expirationDate = subscriptionInfo.expirationDate {
                             HStack(spacing: 8) {
@@ -270,29 +308,36 @@ private struct ExternalResourceCard: View {
                             }
                         }
                     }
-                    // Perf: dozens of rows × glass buttons stutter while scrolling
-                    // (liquid glass renders offscreen). Plain bordered here.
-                    .buttonStyle(.borderedProminent)
+                    .contentActionButton(prominent: true)
                     .controlSize(.small)
-                    .disabled(!model.isConnected || isUpdating)
+                    .disabled(!isConnected || isUpdating)
 
                     if resource.kind != .geoData {
                         Button("common.edit", action: edit)
-                            .buttonStyle(.bordered)
+                            .contentActionButton()
                             .controlSize(.small)
                             .disabled(!resource.isPresent || isUpdating)
                     }
                     Button("common.replace", action: replace)
-                        .buttonStyle(.bordered)
+                        .contentActionButton()
                         .controlSize(.small)
                         .disabled(isUpdating)
                 }
         }
     }
+
+    private func metadataChip(_ text: String) -> some View {
+        Text(verbatim: text)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+    }
 }
 
 struct ExternalResourceEditor: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let resource: ExternalResource
     @State private var contents = ""
@@ -334,6 +379,7 @@ struct ExternalResourceEditor: View {
             }
         }
         .navigationTitle(Text(verbatim: resource.name))
+        .uniformTopScrollEdge()
         .toolbar {
 #if os(macOS)
             ToolbarItem(placement: .cancellationAction) {

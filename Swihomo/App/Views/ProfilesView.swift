@@ -3,8 +3,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ProfilesView: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppSetting(\.subscriptionInfoDisplay) private var subscriptionInfoDisplay
 #if os(iOS)
     @Environment(\.pushCompactRoute) private var pushCompactRoute
 #endif
@@ -25,21 +26,32 @@ struct ProfilesView: View {
     }
 
     var body: some View {
+        let profiles = model.snapshot.profiles
+        let activeProfileID = model.snapshot.activeProfileID
+        let isConnected = model.isConnected
+        let profileCount = profiles.count
+        let profileIDs = profiles.map(\.id)
+
         EditorPageHost(path: $editorPath, content: {
-            Form {
-                ForEach(model.snapshot.profiles) { profile in
-                    // One profile per section: the whole card is the section's single row.
-                    Section {
-                        ProfileCard(profile: profile, openEditor: openEditor)
+            PageScrollContainer(spacing: 14) {
+                LazyVStack(spacing: 14) {
+                    ForEach(Array(profiles.enumerated()), id: \.element.id) { index, profile in
+                        ProfileCard(
+                            profile: profile,
+                            position: index,
+                            profileCount: profileCount,
+                            isActive: activeProfileID == profile.id,
+                            isConnected: isConnected,
+                            subscriptionDisplay: subscriptionInfoDisplay,
+                            openEditor: openEditor
+                        )
+                        .equatable()
                     }
                 }
             }
-            .formStyle(.grouped)
-            .compactSectionSpacing()
-            .uniformTopScrollEdge()
-            .animation(reduceMotion ? nil : .snappy, value: model.snapshot.profiles)
+            .animation(reduceMotion ? nil : .snappy, value: profileIDs)
             .overlay {
-                if model.snapshot.profiles.isEmpty {
+                if profiles.isEmpty {
                     ContentUnavailableView(
                         LocalizedStringKey("profiles.empty"),
                         systemImage: "doc.badge.plus",
@@ -55,19 +67,20 @@ struct ProfilesView: View {
             .background(ChromeProvider(
                 section: .profiles,
                 toolbar: {
-                    AnyView(ProfilesToolbarContent(
-                        showingRemoteSheet: $showingRemoteSheet,
-                        showingImporter: $showingImporter
-                    ))
+                    AnyView(ProfilesAddButton(showingRemoteSheet: $showingRemoteSheet))
+                },
+                secondaryToolbar: {
+                    AnyView(ProfilesMoreMenu(showingImporter: $showingImporter))
                 }
             ))
             #else
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    ProfilesToolbarContent(
-                        openEditor: openEditor,
-                        showingImporter: $showingImporter
-                    )
+                ToolbarItem(placement: .primaryAction) {
+                    ProfilesAddButton(openEditor: openEditor)
+                }
+                ToolbarGroupSpacer(placement: .primaryAction)
+                ToolbarItem(placement: .primaryAction) {
+                    ProfilesMoreMenu(openEditor: openEditor, showingImporter: $showingImporter)
                 }
             }
             #endif
@@ -167,15 +180,12 @@ struct ProfilesView: View {
 #endif
 }
 
-// Toolbar content for the profiles page, rendered by the container on macOS (via
-// ChromeProvider) and in-page on iOS.
-private struct ProfilesToolbarContent: View {
+private struct ProfilesAddButton: View {
 #if os(macOS)
     @Binding var showingRemoteSheet: Bool
 #else
     let openEditor: (CompactRoute) -> Void
 #endif
-    @Binding var showingImporter: Bool
 
     var body: some View {
         Button {
@@ -187,6 +197,16 @@ private struct ProfilesToolbarContent: View {
         } label: {
             Label("profiles.networkSource", systemImage: "link.badge.plus")
         }
+    }
+}
+
+private struct ProfilesMoreMenu: View {
+#if os(iOS)
+    let openEditor: (CompactRoute) -> Void
+#endif
+    @Binding var showingImporter: Bool
+
+    var body: some View {
         Menu {
             Button { showingImporter = true } label: {
                 Label("profiles.import", systemImage: "doc.badge.plus")
@@ -204,11 +224,15 @@ private struct ProfilesToolbarContent: View {
     }
 }
 
-private struct ProfileCard: View {
-    @EnvironmentObject private var model: AppModel
+private struct ProfileCard: View, Equatable {
+    @Environment(AppModel.self) private var model
     @Environment(\.locale) private var locale
-    @AppSetting(\.subscriptionInfoDisplay) private var subscriptionInfoDisplay
     let profile: Profile
+    let position: Int
+    let profileCount: Int
+    let isActive: Bool
+    let isConnected: Bool
+    let subscriptionDisplay: SubscriptionInfoDisplay
     let openEditor: (CompactRoute) -> Void
 #if os(macOS)
     @State private var showingRemoteEditor = false
@@ -218,22 +242,13 @@ private struct ProfileCard: View {
     @State private var showingDeleteConfirmation = false
     @State private var isRefreshing = false
 
-    private var isActive: Bool {
-        model.snapshot.activeProfileID == profile.id
-    }
-
-    /// Current list position for the move submenu; recomputed from the
-    /// snapshot so it stays correct after reorders.
-    private var position: Int {
-        model.snapshot.profiles.firstIndex(where: { $0.id == profile.id }) ?? 0
-    }
-
-    private var profileCount: Int {
-        model.snapshot.profiles.count
-    }
-
-    private var subscriptionDisplay: SubscriptionInfoDisplay {
-        subscriptionInfoDisplay
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.profile == rhs.profile
+            && lhs.position == rhs.position
+            && lhs.profileCount == rhs.profileCount
+            && lhs.isActive == rhs.isActive
+            && lhs.isConnected == rhs.isConnected
+            && lhs.subscriptionDisplay == rhs.subscriptionDisplay
     }
 
     private var deletionConfirmationTitle: Text {
@@ -242,11 +257,13 @@ private struct ProfileCard: View {
     }
 
     var body: some View {
-        // The section's grouped container is the visual surface; active profiles tint
-        // the row background instead of layering a custom card + ring.
         cardContent
-            .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-            .listRowBackground(isActive ? Color.green.opacity(0.12) : nil)
+            .padding(16)
+            .contentCard(
+                cornerRadius: SurfaceMetrics.sectionCornerRadius,
+                tint: .green,
+                isSelected: isActive
+            )
             .animation(.snappy, value: isActive)
 #if os(macOS)
             .sheet(isPresented: $showingRemoteEditor) {
@@ -288,17 +305,16 @@ private struct ProfileCard: View {
 
     private var cardContent: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 12) {
-                Image(systemName: profile.source == .remote ? "link" : "doc.text")
-                    .font(.title3.weight(.semibold))
-                    .foregroundStyle(profile.source == .remote ? .indigo : .orange)
-                    .frame(width: 38, height: 38)
-                    .background(
-                        (profile.source == .remote ? Color.indigo : Color.orange).opacity(0.14),
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
+            HStack(alignment: .center, spacing: 12) {
+                IconBadge(
+                    systemName: profile.source == .remote ? "link" : "doc.text",
+                    tint: profile.source == .remote ? .indigo : .orange,
+                    size: 42,
+                    iconSize: 19,
+                    cornerRadius: SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.sectionCornerRadius, inset: 4)
+                )
 
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(profile.name)
                         .font(.headline)
                         .lineLimit(1)
@@ -310,17 +326,14 @@ private struct ProfileCard: View {
                         Text(profile.detail)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
-                Spacer()
+                Spacer(minLength: 8)
 
                 if isActive {
-                    Text("profiles.active")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.green)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 4)
-                        .background(Color.green.opacity(0.14), in: Capsule())
+                    StatusPill(localizedKey: "profiles.active", tint: .green)
+                        .equatable()
                 }
 
                 Menu {
@@ -389,17 +402,25 @@ private struct ProfileCard: View {
                         Label("profiles.delete", systemImage: "trash")
                     }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 28, height: 28)
+                        .background(Color.primary.opacity(0.06), in: Circle())
                 }
                 .labelStyle(.titleAndIcon)
                 .buttonStyle(.plain)
                 .accessibilityLabel(Text("accessibility.profileActions") + Text(verbatim: " \(profile.name)"))
             }
 
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 7) {
-                    Text(LocalizedStringKey(profile.source.localizationKey))
-                        .textCase(.uppercase)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    StatusPill(
+                        localizedKey: profile.source.localizationKey,
+                        tint: profile.source == .remote ? .indigo : .orange
+                    )
+                    .equatable()
+                    Spacer(minLength: 4)
                     if profile.updatedAt == .distantPast {
                         Text("profiles.updatedUnknown")
                     } else {
@@ -412,27 +433,47 @@ private struct ProfileCard: View {
                 // Hidden mode suppresses the expiration row along with the usage row.
                 if let subscriptionInfo = profile.subscriptionInfo,
                    subscriptionDisplay != .hidden {
+                    Divider().opacity(0.45)
+
                     HStack(spacing: 7) {
                         Label("common.subscription", systemImage: "chart.pie.fill")
                         Spacer()
                         subscriptionSummary(subscriptionInfo, display: subscriptionDisplay)
+                            .font(.caption.monospacedDigit().weight(.medium))
                             .lineLimit(1)
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+
+                    if let usageFraction = subscriptionInfo.usageFraction {
+                        SubscriptionUsageBar(
+                            fraction: subscriptionDisplay == .remaining ? 1 - usageFraction : usageFraction
+                        )
+                        .equatable()
+                    }
 
                     if let expirationDate = subscriptionInfo.expirationDate {
                         HStack(spacing: 7) {
                             Label("resources.expires", systemImage: "calendar")
                             Spacer()
                             Text(expirationDate, format: .dateTime.year().month().day())
+                                .monospacedDigit()
                         }
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                     }
                 }
-
             }
+            .padding(12)
+            .background(
+                Color.primary.opacity(0.035),
+                in: RoundedRectangle(
+                    cornerRadius: CGFloat(SurfaceMetrics.concentricRadius(outer: SurfaceMetrics.sectionCornerRadius, inset: 4)),
+                    style: .continuous
+                )
+            )
+
+            Divider().opacity(0.45)
 
             HStack(spacing: 10) {
                 if profile.source == .remote {
@@ -451,25 +492,25 @@ private struct ProfileCard: View {
                             Label("common.refresh", systemImage: "arrow.clockwise")
                         }
                     }
-                    .liquidGlassButton()
+                    .contentActionButton()
                     .disabled(isRefreshing)
                     .accessibilityLabel(Text(LocalizedStringKey(isRefreshing ? "common.loading" : "common.refresh")))
                 }
 
                 Spacer()
 
-                Button(LocalizedStringKey(isActive && model.isConnected ? "status.connected" : "common.connect")) {
+                Button(LocalizedStringKey(isActive && isConnected ? "status.connected" : "common.connect")) {
                     Task { await model.connect(profile: profile) }
                 }
-                .liquidGlassButton(prominent: !isActive || !model.isConnected)
-                .disabled(isActive && model.isConnected)
+                .contentActionButton(prominent: !isActive || !isConnected)
+                .disabled(isActive && isConnected)
             }
         }
     }
 }
 
 struct ProfileContentEditor: View {
-    @EnvironmentObject private var model: AppModel
+    @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let profile: Profile
     @State private var contents = ""
@@ -565,64 +606,68 @@ struct ProfileOverrideSheet: View {
 
     @ViewBuilder
     private var editorContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(spacing: 14) {
-                    Image(systemName: "curlybraces.square")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.purple)
-                        .frame(width: 58, height: 58)
-                        .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("profiles.customOverride.title")
-                            .font(.title3.weight(.semibold))
-                        Text("profiles.customOverride.description")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+        PageScrollContainer(maxWidth: 720, spacing: 18) {
+            HStack(spacing: 14) {
+                IconBadge(systemName: "curlybraces.square", tint: .purple, size: 54, iconSize: 28, cornerRadius: 16)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("profiles.customOverride.title")
+                        .font(.title3.weight(.semibold))
+                    Text("profiles.customOverride.description")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
+            }
 
-                Toggle(isOn: $globalOverridesEnabled) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("profiles.customOverride.enableGlobal")
-                        Text("profiles.customOverride.enableGlobal.description")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+            SurfaceSection {
+                PreferenceRow(
+                    title: Text("profiles.customOverride.enableGlobal"),
+                    description: Text("profiles.customOverride.enableGlobal.description")
+                ) {
+                    Toggle("profiles.customOverride.enableGlobal", isOn: $globalOverridesEnabled)
+                        .labelsHidden()
                 }
+                .surfaceRow()
+            }
 
+            SurfaceSection {
                 MultilineCodeEditor(
                     text: $contents,
                     language: .yaml,
                     minHeight: 320,
                     releasesResourcesOnDisappear: true
                 )
+                .padding(12)
 
-                GroupBox {
-                    Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
-                        GridRow {
-                            Text("key!")
-                                .foregroundStyle(.purple)
-                            Text("overrides.replaceObject")
-                        }
-                        GridRow {
-                            Text("+key / key+")
-                                .foregroundStyle(.purple)
-                            Text("overrides.arrayItems")
-                        }
-                        GridRow {
-                            Text("<key>")
-                                .foregroundStyle(.purple)
-                            Text("overrides.escapeKey")
-                        }
+                SurfaceDivider()
+
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 8) {
+                    GridRow {
+                        Text("key!")
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundStyle(.purple)
+                        Text("overrides.replaceObject")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
-                    .font(.caption)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(6)
+                    GridRow {
+                        Text("+key / key+")
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundStyle(.purple)
+                        Text("overrides.arrayItems")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    GridRow {
+                        Text("<key>")
+                            .font(.caption.monospaced().weight(.semibold))
+                            .foregroundStyle(.purple)
+                        Text("overrides.escapeKey")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .surfaceRow()
             }
-            .padding(.horizontal, pagePadding)
-            .padding(.vertical, pagePadding)
         }
         .navigationTitle(Text(verbatim: profile.name))
         .toolbar {
@@ -695,23 +740,19 @@ struct RemoteProfileSheet: View {
 
     @ViewBuilder
     private var editorContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                HStack(spacing: 14) {
-                    Image(systemName: "link.badge.plus")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.indigo)
-                        .frame(width: 58, height: 58)
-                        .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(LocalizedStringKey(isEditing ? "profiles.editOnline" : "profiles.addOnline"))
-                            .font(.title3.weight(.semibold))
-                        Text(LocalizedStringKey(isEditing ? "profiles.editOnline.description" : "profiles.addOnline.description"))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
+        PageScrollContainer(maxWidth: 640, spacing: 18) {
+            HStack(spacing: 14) {
+                IconBadge(systemName: "link.badge.plus", tint: .indigo, size: 54, iconSize: 26, cornerRadius: 16)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(LocalizedStringKey(isEditing ? "profiles.editOnline" : "profiles.addOnline"))
+                        .font(.title3.weight(.semibold))
+                    Text(LocalizedStringKey(isEditing ? "profiles.editOnline.description" : "profiles.addOnline.description"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
+            }
 
+            SurfaceSection {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("profiles.subscriptionURL", systemImage: "link")
                         .font(.subheadline.weight(.semibold))
@@ -734,6 +775,9 @@ struct RemoteProfileSheet: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .surfaceRow()
+
+                SurfaceDivider()
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label("profiles.name", systemImage: "text.cursor")
@@ -745,6 +789,9 @@ struct RemoteProfileSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .surfaceRow()
+
+                SurfaceDivider()
 
                 VStack(alignment: .leading, spacing: 8) {
                     Label("profiles.userAgent", systemImage: "network")
@@ -761,9 +808,8 @@ struct RemoteProfileSheet: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                .surfaceRow()
             }
-            .padding(.horizontal, pagePadding)
-            .padding(.vertical, pagePadding)
         }
         .navigationTitle(Text(LocalizedStringKey(isEditing ? "profiles.editOnline" : "profiles.online")))
         .toolbar {

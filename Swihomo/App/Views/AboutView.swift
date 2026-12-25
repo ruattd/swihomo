@@ -6,54 +6,67 @@ import UIKit
 #endif
 
 struct AboutView: View {
-    private var appVersion: String {
+    private static let appVersion: String = {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
-    }
+    }()
 
-    private var buildNumber: String {
+    private static let buildNumber: String = {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "1"
-    }
+    }()
 
     var body: some View {
-        // The icon header lives inside the Form so the whole page scrolls as one surface
-        // instead of only the info/open-source sections scrolling beneath a pinned header.
-        Form {
-            Section {
-                VStack(spacing: 12) {
-                    appIcon
-                        .frame(width: 96, height: 96)
+        PageScrollContainer(maxWidth: 680) {
+            VStack(spacing: 12) {
+                appIcon
+                    .frame(width: 96, height: 96)
+                    .shadow(color: .black.opacity(0.14), radius: 14, y: 6)
 
+                VStack(spacing: 5) {
                     Text("Swihomo")
-                        .font(.title.bold())
+                        .font(.largeTitle.bold())
                     Text("about.subtitle")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-            }
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets())
 
-            Section {
-                AboutDetailRow(title: "about.version", value: appVersion)
-                AboutDetailRow(title: "about.build", value: buildNumber)
+                StatusPill(
+                    verbatim: "v\(Self.appVersion) (\(Self.buildNumber))",
+                    tint: .accentColor
+                )
+                .equatable()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 16)
+
+            SurfaceSection {
+                AboutDetailRow(title: "about.version", value: Self.appVersion)
+                SurfaceDivider()
+                AboutDetailRow(title: "about.build", value: Self.buildNumber)
+                SurfaceDivider()
                 AboutDetailRow(title: "about.mihomoCore", value: MihomoCoreVersion.version)
+                SurfaceDivider()
                 AboutDetailRow(title: "about.license", value: "AGPL-3.0")
             }
 
-            Section {
+            SurfaceSection {
+                SectionHeaderLabel("about.openSource", systemImage: "chevron.left.forwardslash.chevron.right", tint: .blue)
+            } content: {
                 Text("about.openSource.description")
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                Link("about.openSource.viewSwihomo", destination: URL(string: "https://github.com/ruattd/swihomo")!)
-                Link("about.openSource.viewMihomo", destination: URL(string: "https://github.com/MetaCubeX/mihomo")!)
-            } header: {
-                Text("about.openSource")
+                    .surfaceRow()
+                SurfaceDivider()
+                SurfaceLinkRow(
+                    titleKey: "about.openSource.viewSwihomo",
+                    destination: URL(string: "https://github.com/ruattd/swihomo")!
+                )
+                SurfaceDivider()
+                SurfaceLinkRow(
+                    titleKey: "about.openSource.viewMihomo",
+                    destination: URL(string: "https://github.com/MetaCubeX/mihomo")!
+                )
             }
         }
-        .formStyle(.grouped)
-        .uniformTopScrollEdge()
         .detailPageTitle("navigation.about")
     }
 
@@ -75,13 +88,11 @@ private struct AboutDetailRow: View {
     let value: String
 
     var body: some View {
-        HStack {
-            Text(title)
-                .foregroundStyle(.secondary)
-            Spacer()
+        LabeledContent(title) {
             Text(value)
                 .fontWeight(.medium)
                 .textSelection(.enabled)
         }
+        .surfaceRow()
     }
 }
