@@ -266,8 +266,9 @@ private struct ConnectionListView: View, Equatable {
         totalDownload: Int64,
         totalUpload: Int64
     ) -> some View {
-        #if os(macOS)
-        // ScrollView + LazyVStack avoids NSTableView dynamic-height row estimation jank on macOS.
+        // Unified ScrollView + LazyVStack avoids NSTableView height-estimation jank
+        // on macOS and UICollectionViewCell shadow clipping on iOS while keeping
+        // .searchable native inside NavigationStack.
         ScrollView {
             LazyVStack(spacing: 10) {
                 if showsConnections && !filtered.isEmpty {
@@ -277,7 +278,7 @@ private struct ConnectionListView: View, Equatable {
                         totalUpload: totalUpload
                     )
                     .equatable()
-                    .padding(.bottom, 4)
+                    .padding(.bottom, 2)
                 }
 
                 ForEach(filtered) { activity in
@@ -287,40 +288,12 @@ private struct ConnectionListView: View, Equatable {
             }
             .frame(maxWidth: 920)
             .padding(.horizontal, SurfaceMetrics.pageHorizontalPadding)
-            .padding(.vertical, 16)
+            .padding(.vertical, 14)
             .frame(maxWidth: .infinity)
         }
         .uniformTopScrollEdge()
         .background(PageCanvasBackground())
         .freezeWhileScrolling(activities, into: $frozenActivities)
-        #else
-        List {
-            if showsConnections && !filtered.isEmpty {
-                ConnectionsSummaryHeader(
-                    count: filtered.count,
-                    totalDownload: totalDownload,
-                    totalUpload: totalUpload
-                )
-                .equatable()
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 12, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 6, trailing: SurfaceMetrics.pageHorizontalPadding))
-            }
-
-            ForEach(filtered) { activity in
-                ConnectionActivityCard(activity: activity, onSelect: onSelect)
-                    .equatable()
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 5, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 5, trailing: SurfaceMetrics.pageHorizontalPadding))
-            }
-        }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(PageCanvasBackground())
-        .uniformTopScrollEdge()
-        .freezeWhileScrolling(activities, into: $frozenActivities)
-        #endif
     }
 
     private var filteredConnections: [MihomoConnectionActivity] {
@@ -363,12 +336,20 @@ private struct ConnectionActivityCard: View, Equatable {
         #endif
     }
 
+    private static var cardCornerRadius: Double {
+        #if os(macOS)
+        SurfaceMetrics.boxCornerRadius
+        #else
+        16
+        #endif
+    }
+
     var body: some View {
         Button {
             onSelect(activity)
         } label: {
             VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 12) {
+                HStack(alignment: .center, spacing: 10) {
                     ConnectionRow(
                         metadata: activity.connection.metadata,
                         processName: activity.connection.processName,
@@ -376,17 +357,23 @@ private struct ConnectionActivityCard: View, Equatable {
                     )
                     .equatable()
 
-                    VStack(alignment: .trailing, spacing: 4) {
+                    HStack(alignment: .center, spacing: 6) {
                         Text(verbatim: byteRate(activity.totalSpeed))
-                            .font(.caption.monospacedDigit().weight(.semibold))
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
                             .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .fixedSize()
                         Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.tertiary)
                             .offset(x: hovered && !reduceMotion ? 2 : 0)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: hovered)
                     }
                 }
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.06))
+                    .frame(height: 0.5)
 
                 HStack(alignment: .center, spacing: 8) {
                     ConnectionRoutingTag(routingDescription: activity.connection.routingDescription)
@@ -397,13 +384,15 @@ private struct ConnectionActivityCard: View, Equatable {
                         downloadSpeed: activity.downloadSpeed
                     )
                     .equatable()
+                    .fixedSize()
                 }
             }
-            .padding(14)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .contentCard(cornerRadius: SurfaceMetrics.boxCornerRadius)
+            .contentCard(cornerRadius: Self.cardCornerRadius)
             // Plain buttons only hit-test covered pixels without an explicit shape.
-            .contentShape(RoundedRectangle(cornerRadius: CGFloat(SurfaceMetrics.boxCornerRadius), style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: CGFloat(Self.cardCornerRadius), style: .continuous))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("\(activity.connection.processName), \(byteRate(activity.totalSpeed)), \(activity.connection.routingDescription)")
             .accessibilityHint("accessibility.connectionDetails")
@@ -421,22 +410,34 @@ private struct ConnectionsSummaryHeader: View, Equatable {
     let totalDownload: Int64
     let totalUpload: Int64
 
+    private static var cardCornerRadius: Double {
+        #if os(macOS)
+        SurfaceMetrics.boxCornerRadius
+        #else
+        16
+        #endif
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             metricCell(
                 title: "navigation.connections",
                 value: "\(count)",
-                systemImage: "point.3.connected.trianglepath.dotted",
-                tint: .primary
+                systemImage: "network",
+                tint: .secondary
             )
-            Divider().frame(height: 28).opacity(0.55)
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 0.5, height: 28)
             metricCell(
                 title: "traffic.download",
                 value: byteRate(totalDownload),
                 systemImage: "arrow.down",
                 tint: .cyan
             )
-            Divider().frame(height: 28).opacity(0.55)
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(width: 0.5, height: 28)
             metricCell(
                 title: "traffic.upload",
                 value: byteRate(totalUpload),
@@ -444,9 +445,9 @@ private struct ConnectionsSummaryHeader: View, Equatable {
                 tint: .indigo
             )
         }
-        .padding(.vertical, 10)
-        .padding(.horizontal, 6)
-        .contentCard(cornerRadius: SurfaceMetrics.boxCornerRadius)
+        .padding(.vertical, 12)
+        .padding(.horizontal, 8)
+        .contentCard(cornerRadius: Self.cardCornerRadius)
     }
 
     private func metricCell(
@@ -455,7 +456,7 @@ private struct ConnectionsSummaryHeader: View, Equatable {
         systemImage: String,
         tint: Color
     ) -> some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 4) {
             HStack(spacing: 4) {
                 Image(systemName: systemImage)
                     .font(.caption2.weight(.bold))
@@ -481,16 +482,34 @@ private struct ConnectionRow: View, Equatable {
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
-            ConnectionProcessIcon(metadata: metadata, size: 38)
+            #if os(macOS)
+            ConnectionProcessIcon(metadata: metadata, size: 36)
+            #endif
 
             VStack(alignment: .leading, spacing: 3) {
                 Text(processName)
                     .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
                     .lineLimit(1)
-                Text(destination)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(destination)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !metadata.network.isEmpty {
+                        Text(verbatim: metadata.network.uppercased())
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            )
+                            .fixedSize()
+                    }
+                }
             }
 
             Spacer(minLength: 4)
@@ -501,19 +520,28 @@ private struct ConnectionRow: View, Equatable {
 private struct ConnectionRoutingTag: View, Equatable {
     let routingDescription: String
 
+    private var routeIconTint: Color {
+        if routingDescription.isEmpty { return .secondary }
+        if routingDescription.localizedCaseInsensitiveContains("DIRECT") { return .green }
+        if routingDescription.localizedCaseInsensitiveContains("REJECT") { return .red }
+        return .cyan
+    }
+
     var body: some View {
-        if routingDescription.isEmpty {
-            StatusPill(localizedKey: "connection.noMatchingRule", tint: .secondary)
-                .equatable()
-        } else {
-            Text(routingDescription)
-                .font(.caption2.weight(.medium))
-                .foregroundStyle(.cyan)
-                .lineLimit(1)
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3)
-                .background(Color.cyan.opacity(0.11), in: Capsule())
+        HStack(spacing: 5) {
+            Image(systemName: "arrow.triangle.branch")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(routeIconTint)
+            if routingDescription.isEmpty {
+                Text("connection.noMatchingRule")
+            } else {
+                Text(routingDescription)
+            }
         }
+        .font(.caption2.weight(.medium))
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+        .truncationMode(.tail)
     }
 }
 
@@ -792,13 +820,25 @@ private struct ConnectionProcessIcon: View {
     }
 
     private var fallbackIcon: some View {
+        #if os(macOS)
+        Image(systemName: "app")
+            .font(.system(size: size * 0.46, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: size, height: size)
+            .background(
+                Color.primary.opacity(0.07),
+                in: RoundedRectangle(cornerRadius: max(8, size * 0.24), style: .continuous)
+            )
+            .accessibilityHidden(true)
+        #else
         IconBadge(
-            systemName: "app.dashed",
+            systemName: "network",
             tint: .cyan,
             size: size,
-            iconSize: size * 0.48,
-            cornerRadius: Double(max(8, size * 0.26))
+            iconSize: size * 0.46,
+            cornerRadius: Double(max(10, size * 0.26))
         )
+        #endif
     }
 }
 
