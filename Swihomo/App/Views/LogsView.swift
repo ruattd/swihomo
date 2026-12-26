@@ -64,6 +64,10 @@ private enum LogLevelFilter: String, CaseIterable, Identifiable, Equatable {
 }
 
 struct LogsView: View {
+    #if os(macOS)
+    private static let bottomAnchorID = "logs-bottom-anchor"
+    #endif
+
     @Environment(AppModel.self) private var model
     #if os(iOS)
     @Environment(\.compactTabLayout) private var compactTabLayout
@@ -106,46 +110,15 @@ struct LogsView: View {
         }
         visibleEntries = filtered
     }
+    #if os(macOS)
+    private var tailToken: LogTailToken {
+        LogTailToken(count: visibleEntries.count, lastEntryID: visibleEntries.last?.id)
+    }
+    #endif
+
     var body: some View {
         PageNavigationStack {
-            List {
-                ForEach(visibleEntries) { entry in
-                    LogEntryRow(entry: entry)
-                        .equatable()
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 4, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 4, trailing: SurfaceMetrics.pageHorizontalPadding))
-                }
-                if !visibleEntries.isEmpty {
-                    Text("logs.endOfLog")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 8)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                }
-            }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .background(PageCanvasBackground())
-            .uniformTopScrollEdge()
-            // Instant inserts: bursts of appended rows must not animate — a frame
-            // animation moves content under the reader and fights the tail follow.
-            .transaction { $0.animation = nil }
-            // Rows append at the bottom, so the reading position is preserved by
-            // construction; the follower only jumps to the bottom when the view
-            // already rests there or a jump is explicitly requested. Overlay, not
-            // background: List drops background representables entirely.
-            .overlay(alignment: .top) {
-                #if os(iOS)
-                LogTailFollower(followRequest: followRequest)
-                    .allowsHitTesting(false)
-                #else
-                LogTailFollower(followRequest: followRequest)
-                    .frame(width: 0, height: 0)
-                #endif
-            }
+            logsScrollContainer
             .overlay {
                 if visibleEntries.isEmpty {
                     ContentUnavailableView(
@@ -221,6 +194,89 @@ struct LogsView: View {
             .onChange(of: levelFilter) { _, _ in recomputeEntries() }
             .onChange(of: searchText) { _, _ in recomputeEntries() }
         }
+    }
+
+    @ViewBuilder
+    private var logsScrollContainer: some View {
+        #if os(macOS)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(visibleEntries) { entry in
+                        LogEntryRow(entry: entry)
+                            .equatable()
+                    }
+                    if !visibleEntries.isEmpty {
+                        Text("logs.endOfLog")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 8)
+                            .padding(.bottom, 18)
+                            .id(Self.bottomAnchorID)
+                    }
+                }
+                .padding(.horizontal, SurfaceMetrics.pageHorizontalPadding)
+                .padding(.top, 10)
+                .frame(maxWidth: .infinity)
+            }
+            .modifier(MacDefaultBottomInitialAnchor())
+            .background(PageCanvasBackground())
+            .uniformTopScrollEdge()
+            // Instant inserts: bursts of appended rows must not animate — a frame
+            // animation moves content under the reader and fights the tail follow.
+            .transaction { $0.animation = nil }
+            .overlay(alignment: .top) {
+                LogTailFollower(
+                    followRequest: followRequest,
+                    tailToken: tailToken,
+                    onJumpToBottomAnchor: {
+                        guard !visibleEntries.isEmpty else { return }
+                        var transaction = Transaction()
+                        transaction.disablesAnimations = true
+                        withTransaction(transaction) {
+                            proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom)
+                        }
+                    }
+                )
+                .frame(width: 0, height: 0)
+            }
+        }
+        #else
+        List {
+            ForEach(visibleEntries) { entry in
+                LogEntryRow(entry: entry)
+                    .equatable()
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: SurfaceMetrics.pageHorizontalPadding, bottom: 4, trailing: SurfaceMetrics.pageHorizontalPadding))
+            }
+            if !visibleEntries.isEmpty {
+                Text("logs.endOfLog")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 8)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .background(PageCanvasBackground())
+        .uniformTopScrollEdge()
+        // Instant inserts: bursts of appended rows must not animate — a frame
+        // animation moves content under the reader and fights the tail follow.
+        .transaction { $0.animation = nil }
+        // Rows append at the bottom, so the reading position is preserved by
+        // construction; the follower only jumps to the bottom when the view
+        // already rests there or a jump is explicitly requested. Overlay, not
+        // background: List drops background representables entirely.
+        .overlay(alignment: .top) {
+            LogTailFollower(followRequest: followRequest)
+                .allowsHitTesting(false)
+        }
+        #endif
     }
 
 }
@@ -375,6 +431,23 @@ private struct LogEntryRow: View, Equatable {
     }
 }
 
+#if os(macOS)
+private struct LogTailToken: Equatable {
+    let count: Int
+    let lastEntryID: UUID?
+}
+
+private struct MacDefaultBottomInitialAnchor: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.defaultScrollAnchor(.bottom, for: .initialOffset)
+        } else {
+            content
+        }
+    }
+}
+#endif
+
 /// Pins the log list to the latest entries while it rests at the bottom.
 /// Rows append at the bottom, so growth never moves what the user is reading
 /// and no offset compensation is needed — the follower only re-asserts the
@@ -386,12 +459,20 @@ private struct LogTailFollower: View {
     /// Increment to force a jump to the bottom (return-to-bottom button);
     /// also re-arms following.
     let followRequest: Int
+    #if os(macOS)
+    let tailToken: LogTailToken
+    let onJumpToBottomAnchor: () -> Void
+    #endif
 
     var body: some View {
         #if os(iOS)
         UIKitFollower(followRequest: followRequest)
         #else
-        AppKitFollower(followRequest: followRequest)
+        AppKitFollower(
+            followRequest: followRequest,
+            tailToken: tailToken,
+            onJumpToBottomAnchor: onJumpToBottomAnchor
+        )
         #endif
     }
 
@@ -699,27 +780,98 @@ private struct LogTailFollower: View {
         }
     }
     #else
+    private struct ScrollMetrics {
+        let isFlipped: Bool
+        let docMinY: CGFloat
+        let docMaxY: CGFloat
+        let docHeight: CGFloat
+        let clipHeight: CGFloat
+        let topInset: CGFloat
+        let bottomInset: CGFloat
+        let originY: CGFloat
+        let topOriginY: CGFloat
+        let bottomOriginY: CGFloat
+        let distanceFromBottom: CGFloat
+
+        static func measure(_ scrollView: NSScrollView) -> ScrollMetrics? {
+            guard let document = scrollView.documentView else { return nil }
+            let clip = scrollView.contentView
+            let docFrame = document.frame
+            let clipBounds = clip.bounds
+            let insets = clip.contentInsets
+            let isFlipped = document.isFlipped
+            let docMinY = docFrame.minY
+            let docMaxY = docFrame.maxY
+            let clipHeight = clipBounds.height
+            let originY = clipBounds.origin.y
+            let topOriginY: CGFloat
+            let bottomOriginY: CGFloat
+            let distanceFromBottom: CGFloat
+            if isFlipped {
+                topOriginY = docMinY - insets.top
+                bottomOriginY = max(topOriginY, docMaxY - clipHeight + insets.bottom)
+                distanceFromBottom = bottomOriginY - originY
+            } else {
+                topOriginY = docMaxY - clipHeight + insets.top
+                bottomOriginY = min(topOriginY, docMinY - insets.bottom)
+                distanceFromBottom = originY - bottomOriginY
+            }
+            return ScrollMetrics(
+                isFlipped: isFlipped,
+                docMinY: docMinY,
+                docMaxY: docMaxY,
+                docHeight: docFrame.height,
+                clipHeight: clipHeight,
+                topInset: insets.top,
+                bottomInset: insets.bottom,
+                originY: originY,
+                topOriginY: topOriginY,
+                bottomOriginY: bottomOriginY,
+                distanceFromBottom: distanceFromBottom
+            )
+        }
+    }
+
     private struct AppKitFollower: NSViewRepresentable {
         let followRequest: Int
+        let tailToken: LogTailToken
+        let onJumpToBottomAnchor: () -> Void
 
         func makeNSView(context: Context) -> FollowerView {
-            FollowerView()
+            let view = FollowerView()
+            view.onJumpToBottomAnchor = onJumpToBottomAnchor
+            return view
         }
 
         func updateNSView(_ nsView: FollowerView, context: Context) {
+            nsView.onJumpToBottomAnchor = onJumpToBottomAnchor
             nsView.attachIfNeeded()
             nsView.handleFollowRequest(followRequest)
-            nsView.jumpIfPossible()
+            nsView.handleTailToken(tailToken)
         }
 
         fileprivate final class FollowerView: NSView {
+            private static let bottomTolerance: CGFloat = 8
+
+            var onJumpToBottomAnchor: (() -> Void)?
             private weak var attachedScrollView: NSScrollView?
-            private var offsetObserver: NSObjectProtocol?
-            private var frameObserver: NSObjectProtocol?
-            private var isAtBottom = true
-            private var lastDocumentHeight: CGFloat = 0
+            private weak var attachedDocumentView: NSView?
+            private var observers: [NSObjectProtocol] = []
+            private var isFollowingTail = true
+            private var isLiveScrolling = false
+            private var isAdjustingOffset = false
+            private var isProgrammaticAnchorJump = false
             private var pendingJump = false
+            private var deferredPinScheduled = false
             private var handledFollowRequest = 0
+            private var handledTailToken: LogTailToken?
+            private var liveScrollStartBottomY: CGFloat?
+            private var lastDocumentHeight: CGFloat = 0
+            private var lastClipHeight: CGFloat = 0
+            private var lastBottomInset: CGFloat = 0
+            private var lastOriginY: CGFloat = 0
+            private var lastDeferredPinGeometry: (docHeight: CGFloat, clipHeight: CGFloat, bottomInset: CGFloat)?
+            private var sameGeometryRetryCount = 0
 
             override init(frame frameRect: NSRect) {
                 super.init(frame: frameRect)
@@ -731,89 +883,285 @@ private struct LogTailFollower: View {
             }
 
             deinit {
-                for observer in [offsetObserver, frameObserver].compactMap({ $0 }) {
-                    NotificationCenter.default.removeObserver(observer)
-                }
+                removeObservers()
             }
 
             override func viewDidMoveToWindow() {
                 super.viewDidMoveToWindow()
                 attachIfNeeded()
+                if window != nil, superview != nil, (pendingJump || isFollowingTail), !isLiveScrolling {
+                    sameGeometryRetryCount = 0
+                    scheduleDeferredPinIfNeeded()
+                }
+            }
+
+            override func viewDidMoveToSuperview() {
+                super.viewDidMoveToSuperview()
+                attachIfNeeded()
+                if window != nil, superview != nil, (pendingJump || isFollowingTail), !isLiveScrolling {
+                    sameGeometryRetryCount = 0
+                    scheduleDeferredPinIfNeeded()
+                }
             }
 
             func attachIfNeeded() {
-                guard frameObserver == nil,
-                      let scrollView = resolveScrollView(),
+                guard let scrollView = resolveScrollView(),
                       let document = scrollView.documentView else { return }
+                let isFirstAttach = attachedScrollView == nil
+                guard scrollView !== attachedScrollView || document !== attachedDocumentView else { return }
+                removeObservers()
                 attachedScrollView = scrollView
-                lastDocumentHeight = document.frame.height
-                // Open pinned to the latest entries.
-                Self.scrollToBottom(scrollView)
+                attachedDocumentView = document
+                if let metrics = ScrollMetrics.measure(scrollView) {
+                    recordGeometry(metrics)
+                }
+                if isFirstAttach {
+                    isFollowingTail = true
+                    pendingJump = true
+                }
+                let center = NotificationCenter.default
                 let clip = scrollView.contentView
                 clip.postsBoundsChangedNotifications = true
-                offsetObserver = NotificationCenter.default.addObserver(
+                clip.postsFrameChangedNotifications = true
+                document.postsFrameChangedNotifications = true
+
+                observers.append(center.addObserver(
+                    forName: NSScrollView.willStartLiveScrollNotification, object: scrollView, queue: nil
+                ) { [weak self, weak scrollView] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let scrollView, let m = ScrollMetrics.measure(scrollView) else { return }
+                        self.isLiveScrolling = true
+                        self.isProgrammaticAnchorJump = false
+                        self.pendingJump = false
+                        self.liveScrollStartBottomY = m.bottomOriginY
+                        self.recordGeometry(m)
+                    }
+                })
+
+                observers.append(center.addObserver(
+                    forName: NSScrollView.didLiveScrollNotification, object: scrollView, queue: nil
+                ) { [weak self, weak scrollView] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.isAdjustingOffset, let scrollView,
+                              let m = ScrollMetrics.measure(scrollView) else { return }
+                        if m.distanceFromBottom <= Self.bottomTolerance {
+                            self.isFollowingTail = true
+                            self.liveScrollStartBottomY = m.bottomOriginY
+                        } else {
+                            let startBottomY = self.liveScrollStartBottomY ?? m.bottomOriginY
+                            let distFromStartBottom = m.isFlipped ? (startBottomY - m.originY) : (m.originY - startBottomY)
+                            if distFromStartBottom > Self.bottomTolerance {
+                                self.isFollowingTail = false
+                            }
+                        }
+                        self.recordGeometry(m)
+                    }
+                })
+
+                observers.append(center.addObserver(
+                    forName: NSScrollView.didEndLiveScrollNotification, object: scrollView, queue: nil
+                ) { [weak self, weak scrollView] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, let scrollView, let m = ScrollMetrics.measure(scrollView) else { return }
+                        self.isLiveScrolling = false
+                        let refBottomY = self.liveScrollStartBottomY ?? m.bottomOriginY
+                        self.liveScrollStartBottomY = nil
+                        if m.distanceFromBottom <= Self.bottomTolerance {
+                            self.isFollowingTail = true
+                        } else {
+                            let distFromStartBottom = m.isFlipped ? (refBottomY - m.originY) : (m.originY - refBottomY)
+                            if distFromStartBottom > Self.bottomTolerance {
+                                self.isFollowingTail = false
+                            }
+                        }
+                        self.recordGeometry(m)
+                        if self.isFollowingTail, m.distanceFromBottom > 0.5 {
+                            self.scheduleDeferredPinIfNeeded()
+                        }
+                    }
+                })
+
+                observers.append(center.addObserver(
                     forName: NSView.boundsDidChangeNotification, object: clip, queue: nil
                 ) { [weak self, weak scrollView] _ in
                     MainActor.assumeIsolated {
-                        guard let self, let scrollView, let document = scrollView.documentView else { return }
-                        let referenceHeight = min(self.lastDocumentHeight, document.frame.height)
-                        self.isAtBottom = Self.offsetIsAtBottom(scrollView, documentHeight: referenceHeight)
-                        self.lastDocumentHeight = document.frame.height
-                        guard self.isAtBottom else { return }
-                        Self.scrollToBottomIfNeeded(scrollView)
+                        guard let self, !self.isAdjustingOffset, !self.isLiveScrolling,
+                              let scrollView, let m = ScrollMetrics.measure(scrollView) else { return }
+                        if self.pendingJump || self.isProgrammaticAnchorJump {
+                            self.recordGeometry(m)
+                            if self.pendingJump {
+                                self.scheduleDeferredPinIfNeeded()
+                            }
+                            return
+                        }
+                        let refDocHeight = min(self.lastDocumentHeight, m.docHeight)
+                        let refClipHeight = max(self.lastClipHeight, m.clipHeight)
+                        let refBottomInset = min(self.lastBottomInset, m.bottomInset)
+                        let refBottomY: CGFloat
+                        let refDistance: CGFloat
+                        if m.isFlipped {
+                            let refTopY = m.docMinY - m.topInset
+                            refBottomY = max(refTopY, (m.docMinY + refDocHeight) - refClipHeight + refBottomInset)
+                            refDistance = refBottomY - m.originY
+                        } else {
+                            let refTopY = m.docMaxY - refClipHeight + m.topInset
+                            refBottomY = min(refTopY, (m.docMaxY - refDocHeight) - refBottomInset)
+                            refDistance = m.originY - refBottomY
+                        }
+                        let movedUpward = m.isFlipped ? (m.originY < self.lastOriginY - 0.5) : (m.originY > self.lastOriginY + 0.5)
+                        if m.distanceFromBottom <= Self.bottomTolerance {
+                            self.isFollowingTail = true
+                        } else if movedUpward, refDistance > Self.bottomTolerance {
+                            self.isFollowingTail = false
+                        }
+                        self.recordGeometry(m)
+                        if self.isFollowingTail, m.distanceFromBottom > 0.5 {
+                            self.scheduleDeferredPinIfNeeded()
+                        }
                     }
-                }
-                document.postsFrameChangedNotifications = true
-                frameObserver = NotificationCenter.default.addObserver(
+                })
+
+                observers.append(center.addObserver(
                     forName: NSView.frameDidChangeNotification, object: document, queue: nil
                 ) { [weak self, weak scrollView] _ in
                     MainActor.assumeIsolated {
-                        guard let self, let scrollView, let document = scrollView.documentView else { return }
-                        self.lastDocumentHeight = document.frame.height
-                        if self.pendingJump {
-                            self.jumpIfPossible()
-                        } else if self.isAtBottom {
-                            Self.scrollToBottom(scrollView)
+                        guard let self, !self.isAdjustingOffset, let scrollView,
+                              let m = ScrollMetrics.measure(scrollView) else { return }
+                        self.recordGeometry(m)
+                        guard !self.isLiveScrolling else { return }
+                        if self.pendingJump || (self.isFollowingTail && m.distanceFromBottom > 0.5) {
+                            self.scheduleDeferredPinIfNeeded()
                         }
                     }
-                }
+                })
+
+                observers.append(center.addObserver(
+                    forName: NSView.frameDidChangeNotification, object: clip, queue: nil
+                ) { [weak self, weak scrollView] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, !self.isAdjustingOffset, let scrollView,
+                              let m = ScrollMetrics.measure(scrollView) else { return }
+                        self.recordGeometry(m)
+                        guard !self.isLiveScrolling else { return }
+                        if self.pendingJump || (self.isFollowingTail && m.distanceFromBottom > 0.5) {
+                            self.scheduleDeferredPinIfNeeded()
+                        }
+                    }
+                })
+
+                scheduleDeferredPinIfNeeded()
             }
 
             func handleFollowRequest(_ request: Int) {
                 guard request != handledFollowRequest else { return }
                 handledFollowRequest = request
-                isAtBottom = true
+                isFollowingTail = true
                 pendingJump = true
-                jumpIfPossible()
+                sameGeometryRetryCount = 0
+                scheduleDeferredPinIfNeeded()
             }
 
-            func jumpIfPossible() {
-                guard pendingJump, let scrollView = attachedScrollView ?? resolveScrollView() else { return }
-                attachedScrollView = scrollView
-                Self.scrollToBottom(scrollView)
-                pendingJump = false
+            func handleTailToken(_ token: LogTailToken) {
+                guard token != handledTailToken else { return }
+                handledTailToken = token
+                guard isFollowingTail, !isLiveScrolling else { return }
+                sameGeometryRetryCount = 0
+                scheduleDeferredPinIfNeeded()
             }
 
-            private static func scrollToBottom(_ scrollView: NSScrollView) {
-                guard let document = scrollView.documentView else { return }
-                let clip = scrollView.contentView
-                clip.scroll(to: CGPoint(x: 0, y: document.frame.height - clip.bounds.height))
-                scrollView.reflectScrolledClipView(clip)
+            private func removeObservers() {
+                let center = NotificationCenter.default
+                for observer in observers {
+                    center.removeObserver(observer)
+                }
+                observers.removeAll()
             }
 
-            private static func scrollToBottomIfNeeded(_ scrollView: NSScrollView) {
-                guard let document = scrollView.documentView else { return }
-                let clip = scrollView.contentView
-                let bottom = document.frame.height - clip.bounds.height
-                if abs(clip.bounds.origin.y - bottom) > 0.5 {
-                    scrollToBottom(scrollView)
+            private func scheduleDeferredPinIfNeeded() {
+                guard !deferredPinScheduled else { return }
+                deferredPinScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.deferredPinScheduled = false
+                    guard self.window != nil,
+                          !self.isLiveScrolling,
+                          self.isFollowingTail || self.pendingJump,
+                          let scrollView = self.attachedScrollView ?? self.resolveScrollView(),
+                          let _ = self.attachedDocumentView ?? scrollView.documentView,
+                          let m = ScrollMetrics.measure(scrollView),
+                          m.clipHeight > 0,
+                          m.docHeight > 0 else { return }
+                    if self.pendingJump {
+                        self.pendingJump = false
+                        self.sameGeometryRetryCount = 0
+                        guard m.distanceFromBottom > 0.5 else { return }
+                        self.isProgrammaticAnchorJump = true
+                        self.onJumpToBottomAnchor?()
+                        if let m2 = ScrollMetrics.measure(scrollView), m2.distanceFromBottom > 0.5 {
+                            self.scrollToBottom(scrollView, metrics: m2)
+                        }
+                        DispatchQueue.main.async { [weak self, weak scrollView] in
+                            guard let self else { return }
+                            defer { self.isProgrammaticAnchorJump = false }
+                            guard let scrollView,
+                                  self.window != nil,
+                                  self.isFollowingTail,
+                                  !self.isLiveScrolling,
+                                  let m3 = ScrollMetrics.measure(scrollView),
+                                  m3.distanceFromBottom > 0.5 else { return }
+                            self.scrollToBottom(scrollView, metrics: m3)
+                        }
+                        return
+                    }
+                    guard m.distanceFromBottom > 0.5 else { return }
+                    let geom = (docHeight: m.docHeight, clipHeight: m.clipHeight, bottomInset: m.bottomInset)
+                    if let prev = self.lastDeferredPinGeometry, Self.geometryMatches(prev, geom) {
+                        self.sameGeometryRetryCount += 1
+                    } else {
+                        self.lastDeferredPinGeometry = geom
+                        self.sameGeometryRetryCount = 0
+                    }
+                    guard self.sameGeometryRetryCount <= 2 else { return }
+                    self.scrollToBottom(scrollView, metrics: m)
                 }
             }
 
-            private static func offsetIsAtBottom(_ scrollView: NSScrollView, documentHeight: CGFloat) -> Bool {
+            private func scrollToBottom(_ scrollView: NSScrollView, metrics: ScrollMetrics) {
+                guard !isAdjustingOffset, !isLiveScrolling else { return }
+                isAdjustingOffset = true
+                defer {
+                    if let updated = ScrollMetrics.measure(scrollView) {
+                        recordGeometry(updated)
+                    }
+                    isAdjustingOffset = false
+                }
                 let clip = scrollView.contentView
-                return clip.bounds.origin.y >= documentHeight - clip.bounds.height - 1
+                clip.scroll(to: CGPoint(x: clip.bounds.origin.x, y: metrics.bottomOriginY))
+                scrollView.reflectScrolledClipView(clip)
             }
+
+            private func recordGeometry(_ metrics: ScrollMetrics) {
+                lastDocumentHeight = metrics.docHeight
+                lastClipHeight = metrics.clipHeight
+                lastBottomInset = metrics.bottomInset
+                lastOriginY = metrics.originY
+                if let prev = lastDeferredPinGeometry {
+                    let current = (docHeight: metrics.docHeight, clipHeight: metrics.clipHeight, bottomInset: metrics.bottomInset)
+                    if !Self.geometryMatches(prev, current) {
+                        sameGeometryRetryCount = 0
+                    }
+                }
+            }
+
+            private static func geometryMatches(
+                _ a: (docHeight: CGFloat, clipHeight: CGFloat, bottomInset: CGFloat),
+                _ b: (docHeight: CGFloat, clipHeight: CGFloat, bottomInset: CGFloat)
+            ) -> Bool {
+                abs(a.docHeight - b.docHeight) <= 0.25
+                    && abs(a.clipHeight - b.clipHeight) <= 0.25
+                    && abs(a.bottomInset - b.bottomInset) <= 0.25
+            }
+
             /// The follower sits in an overlay next to the list's scroll view:
             /// walk up, then search each ancestor's subtree downwards (never
             /// the whole window — the sidebar has its own scroll view).
