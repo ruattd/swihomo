@@ -138,8 +138,13 @@ struct LogsView: View {
             // already rests there or a jump is explicitly requested. Overlay, not
             // background: List drops background representables entirely.
             .overlay(alignment: .top) {
+                #if os(iOS)
+                LogTailFollower(followRequest: followRequest)
+                    .allowsHitTesting(false)
+                #else
                 LogTailFollower(followRequest: followRequest)
                     .frame(width: 0, height: 0)
+                #endif
             }
             .overlay {
                 if visibleEntries.isEmpty {
@@ -408,16 +413,28 @@ private struct LogTailFollower: View {
         }
 
         fileprivate final class FollowerView: UIView {
+            private static let bottomTolerance: CGFloat = 4
+
             private weak var attachedScrollView: UIScrollView?
             private var offsetObservation: NSKeyValueObservation?
             private var sizeObservation: NSKeyValueObservation?
+            private var boundsObservation: NSKeyValueObservation?
             private var isAtBottom = true
-            private var lastContentHeight: CGFloat = 0
+            private var isAdjustingOffset = false
             private var pendingJump = false
+            private var deferredPinScheduled = false
             private var handledFollowRequest = 0
+            private var lastContentHeight: CGFloat = 0
+            private var lastBoundsHeight: CGFloat = 0
+            private var lastAdjustedInsetBottom: CGFloat = 0
+            private var lastDeferredPinGeometry: (contentHeight: CGFloat, boundsHeight: CGFloat, insetBottom: CGFloat)?
+            private var sameGeometryRetryCount = 0
+            private var postTransitionSettleScheduled = false
 
             override init(frame: CGRect) {
                 super.init(frame: .zero)
+                backgroundColor = .clear
+                isUserInteractionEnabled = false
             }
 
             @available(*, unavailable)
@@ -425,37 +442,75 @@ private struct LogTailFollower: View {
                 fatalError("init(coder:) is not supported")
             }
 
+            override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+                nil
+            }
+
             override func didMoveToWindow() {
                 super.didMoveToWindow()
                 attachIfNeeded()
             }
 
+            override func safeAreaInsetsDidChange() {
+                super.safeAreaInsetsDidChange()
+                handleEnvironmentGeometryChange()
+            }
+
+            override func layoutSubviews() {
+                super.layoutSubviews()
+                handleEnvironmentGeometryChange()
+            }
+
             func attachIfNeeded() {
                 guard sizeObservation == nil, let scrollView = resolveScrollView() else { return }
                 attachedScrollView = scrollView
-                lastContentHeight = scrollView.contentSize.height
-                // Open pinned to the latest entries.
-                scrollView.setContentOffset(Self.bottomOffset(of: scrollView), animated: false)
+                recordGeometry(of: scrollView)
+                isAtBottom = true
+                pendingJump = true
                 offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] view, _ in
-                    guard let self else { return }
-                    let referenceHeight = min(self.lastContentHeight, view.contentSize.height)
-                    self.isAtBottom = Self.offsetIsAtBottom(view, contentHeight: referenceHeight)
-                    self.lastContentHeight = view.contentSize.height
-                    guard !view.isTracking, !view.isDecelerating, self.isAtBottom else { return }
-                    let bottom = Self.bottomOffset(of: view)
-                    if abs(view.contentOffset.y - bottom.y) > 0.5 {
-                        view.setContentOffset(bottom, animated: false)
+                    guard let self, !self.isAdjustingOffset else { return }
+                    if view.isTracking || view.isDecelerating {
+                        self.isAtBottom = view.contentOffset.y >= Self.bottomOffset(of: view).y - Self.bottomTolerance
+                        self.recordGeometry(of: view)
+                        return
+                    }
+                    if self.pendingJump {
+                        self.recordGeometry(of: view)
+                        self.jumpIfPossible()
+                        return
+                    }
+                    let referenceBottom = Self.clampedBottomY(
+                        contentHeight: min(self.lastContentHeight, view.contentSize.height),
+                        boundsHeight: max(self.lastBoundsHeight, view.bounds.height),
+                        insetTop: view.adjustedContentInset.top,
+                        insetBottom: min(self.lastAdjustedInsetBottom, view.adjustedContentInset.bottom)
+                    )
+                    self.isAtBottom = view.contentOffset.y >= referenceBottom - Self.bottomTolerance
+                    self.recordGeometry(of: view)
+                    if self.isAtBottom, abs(view.contentOffset.y - Self.bottomOffset(of: view).y) > 0.5 {
+                        self.scheduleDeferredPinIfNeeded()
                     }
                 }
                 sizeObservation = scrollView.observe(\.contentSize, options: [.new]) { [weak self, weak scrollView] _, _ in
-                    guard let self, let scrollView else { return }
-                    self.lastContentHeight = scrollView.contentSize.height
+                    guard let self, let scrollView, !self.isAdjustingOffset else { return }
+                    self.recordGeometry(of: scrollView)
                     if self.pendingJump {
                         self.jumpIfPossible()
-                    } else if self.isAtBottom {
-                        scrollView.setContentOffset(Self.bottomOffset(of: scrollView), animated: false)
+                    } else if self.isAtBottom, !scrollView.isTracking, !scrollView.isDecelerating {
+                        self.pinToBottomIfNeeded(scrollView)
                     }
                 }
+                boundsObservation = scrollView.observe(\.bounds, options: [.old, .new]) { [weak self, weak scrollView] _, change in
+                    guard let self, let scrollView, !self.isAdjustingOffset else { return }
+                    guard change.oldValue?.size != change.newValue?.size else { return }
+                    self.recordGeometry(of: scrollView)
+                    if self.pendingJump {
+                        self.jumpIfPossible()
+                    } else if self.isAtBottom, !scrollView.isTracking, !scrollView.isDecelerating {
+                        self.pinToBottomIfNeeded(scrollView)
+                    }
+                }
+                jumpIfPossible()
             }
 
             func handleFollowRequest(_ request: Int) {
@@ -463,25 +518,167 @@ private struct LogTailFollower: View {
                 handledFollowRequest = request
                 isAtBottom = true
                 pendingJump = true
+                sameGeometryRetryCount = 0
                 jumpIfPossible()
             }
 
             func jumpIfPossible() {
                 guard pendingJump, let scrollView = attachedScrollView ?? resolveScrollView() else { return }
                 attachedScrollView = scrollView
-                scrollView.setContentOffset(Self.bottomOffset(of: scrollView), animated: false)
+                guard scrollView.bounds.height > 0, scrollView.contentSize.height > 0 else { return }
                 pendingJump = false
+                scrollToActualBottom(scrollView, preferLastItem: true, allowLayoutPass: false)
+                scheduleDeferredPinIfNeeded()
             }
 
-            private static func bottomOffset(of scrollView: UIScrollView, contentHeight: CGFloat? = nil) -> CGPoint {
+            private func handleEnvironmentGeometryChange() {
+                attachIfNeeded()
+                guard let scrollView = attachedScrollView ?? resolveScrollView(), !isAdjustingOffset else { return }
+                attachedScrollView = scrollView
+                let insetChanged = abs(scrollView.adjustedContentInset.bottom - lastAdjustedInsetBottom) > 0.25
+                let boundsChanged = abs(scrollView.bounds.height - lastBoundsHeight) > 0.25
+                guard insetChanged || boundsChanged || pendingJump else { return }
+                recordGeometry(of: scrollView)
+                if pendingJump {
+                    jumpIfPossible()
+                } else if isAtBottom, !scrollView.isTracking, !scrollView.isDecelerating {
+                    pinToBottomIfNeeded(scrollView)
+                }
+            }
+
+            private func pinToBottomIfNeeded(_ scrollView: UIScrollView) {
+                let target = Self.bottomOffset(of: scrollView)
+                guard abs(scrollView.contentOffset.y - target.y) > 0.5 else { return }
+                scrollToActualBottom(scrollView, preferLastItem: false, allowLayoutPass: false)
+                scheduleDeferredPinIfNeeded()
+            }
+
+            private func scrollToActualBottom(_ scrollView: UIScrollView, preferLastItem: Bool, allowLayoutPass: Bool) {
+                guard !isAdjustingOffset else { return }
+                isAdjustingOffset = true
+                defer {
+                    recordGeometry(of: scrollView)
+                    isAdjustingOffset = false
+                }
+                if preferLastItem, let collectionView = scrollView as? UICollectionView {
+                    for section in stride(from: collectionView.numberOfSections - 1, through: 0, by: -1) {
+                        let itemCount = collectionView.numberOfItems(inSection: section)
+                        if itemCount > 0 {
+                            collectionView.scrollToItem(
+                                at: IndexPath(item: itemCount - 1, section: section),
+                                at: .bottom,
+                                animated: false
+                            )
+                            break
+                        }
+                    }
+                    if allowLayoutPass {
+                        collectionView.layoutIfNeeded()
+                    }
+                }
+                if allowLayoutPass {
+                    for _ in 0..<3 {
+                        let target = Self.bottomOffset(of: scrollView)
+                        if abs(scrollView.contentOffset.y - target.y) <= 0.5 {
+                            break
+                        }
+                        scrollView.setContentOffset(target, animated: false)
+                        scrollView.layoutIfNeeded()
+                    }
+                } else {
+                    let target = Self.bottomOffset(of: scrollView)
+                    scrollView.setContentOffset(target, animated: false)
+                }
+            }
+
+            private func scheduleDeferredPinIfNeeded() {
+                guard !deferredPinScheduled else { return }
+                deferredPinScheduled = true
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.deferredPinScheduled = false
+                    guard self.isAtBottom,
+                          let scrollView = self.attachedScrollView ?? self.resolveScrollView(),
+                          !scrollView.isTracking,
+                          !scrollView.isDecelerating else { return }
+                    self.attachedScrollView = scrollView
+                    let target = Self.bottomOffset(of: scrollView)
+                    guard abs(scrollView.contentOffset.y - target.y) > 0.5 else { return }
+                    let geom = (
+                        contentHeight: scrollView.contentSize.height,
+                        boundsHeight: scrollView.bounds.height,
+                        insetBottom: scrollView.adjustedContentInset.bottom
+                    )
+                    if let prev = self.lastDeferredPinGeometry, Self.geometryMatches(prev, geom) {
+                        self.sameGeometryRetryCount += 1
+                    } else {
+                        self.lastDeferredPinGeometry = geom
+                        self.sameGeometryRetryCount = 0
+                    }
+                    if self.sameGeometryRetryCount <= 1 {
+                        self.scrollToActualBottom(scrollView, preferLastItem: false, allowLayoutPass: false)
+                    } else if !self.postTransitionSettleScheduled {
+                        self.postTransitionSettleScheduled = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self, weak scrollView] in
+                            guard let self else { return }
+                            self.postTransitionSettleScheduled = false
+                            guard self.isAtBottom,
+                                  let scrollView = scrollView ?? self.attachedScrollView ?? self.resolveScrollView(),
+                                  !scrollView.isTracking,
+                                  !scrollView.isDecelerating else { return }
+                            let settledTarget = Self.bottomOffset(of: scrollView)
+                            if abs(scrollView.contentOffset.y - settledTarget.y) > 0.5 {
+                                self.scrollToActualBottom(scrollView, preferLastItem: false, allowLayoutPass: true)
+                            }
+                        }
+                    }
+                }
+            }
+
+            private static func geometryMatches(
+                _ a: (contentHeight: CGFloat, boundsHeight: CGFloat, insetBottom: CGFloat),
+                _ b: (contentHeight: CGFloat, boundsHeight: CGFloat, insetBottom: CGFloat)
+            ) -> Bool {
+                abs(a.contentHeight - b.contentHeight) <= 0.25
+                    && abs(a.boundsHeight - b.boundsHeight) <= 0.25
+                    && abs(a.insetBottom - b.insetBottom) <= 0.25
+            }
+
+            private func recordGeometry(of scrollView: UIScrollView) {
+                lastContentHeight = scrollView.contentSize.height
+                lastBoundsHeight = scrollView.bounds.height
+                lastAdjustedInsetBottom = scrollView.adjustedContentInset.bottom
+                if let prev = lastDeferredPinGeometry {
+                    let current = (
+                        contentHeight: lastContentHeight,
+                        boundsHeight: lastBoundsHeight,
+                        insetBottom: lastAdjustedInsetBottom
+                    )
+                    if !Self.geometryMatches(prev, current) {
+                        sameGeometryRetryCount = 0
+                    }
+                }
+            }
+
+            private static func clampedBottomY(
+                contentHeight: CGFloat,
+                boundsHeight: CGFloat,
+                insetTop: CGFloat,
+                insetBottom: CGFloat
+            ) -> CGFloat {
+                max(-insetTop, contentHeight - boundsHeight + insetBottom)
+            }
+
+            private static func bottomOffset(of scrollView: UIScrollView) -> CGPoint {
                 CGPoint(
-                    x: 0,
-                    y: (contentHeight ?? scrollView.contentSize.height) - scrollView.bounds.height + scrollView.adjustedContentInset.bottom
+                    x: scrollView.contentOffset.x,
+                    y: clampedBottomY(
+                        contentHeight: scrollView.contentSize.height,
+                        boundsHeight: scrollView.bounds.height,
+                        insetTop: scrollView.adjustedContentInset.top,
+                        insetBottom: scrollView.adjustedContentInset.bottom
+                    )
                 )
-            }
-
-            private static func offsetIsAtBottom(_ scrollView: UIScrollView, contentHeight: CGFloat) -> Bool {
-                scrollView.contentOffset.y >= Self.bottomOffset(of: scrollView, contentHeight: contentHeight).y - 1
             }
 
             /// The follower sits in an overlay next to the list's scroll view:
