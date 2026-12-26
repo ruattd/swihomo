@@ -161,6 +161,9 @@ private struct ConnectionSortMenu: View {
 // Actions are compared by identity of intent, so == ignores the closures.
 private struct ConnectionListView: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if os(iOS)
+    @Environment(\.compactTabLayout) private var compactTabLayout
+    #endif
     @State private var showingCloseAllConfirmation = false
     @State private var connectionSearchText = ""
     // While the user is scrolling, the list renders this frozen snapshot instead of the
@@ -255,6 +258,9 @@ private struct ConnectionListView: View, Equatable {
             ToolbarGroupSpacer(placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
                 ConnectionSortMenu()
+            }
+            if #available(iOS 26.0, *), compactTabLayout {
+                DefaultToolbarItem(kind: .search, placement: .bottomBar)
             }
         }
         #endif

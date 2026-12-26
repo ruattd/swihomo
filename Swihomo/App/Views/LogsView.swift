@@ -65,6 +65,9 @@ private enum LogLevelFilter: String, CaseIterable, Identifiable, Equatable {
 
 struct LogsView: View {
     @Environment(AppModel.self) private var model
+    #if os(iOS)
+    @Environment(\.compactTabLayout) private var compactTabLayout
+    #endif
     @State private var filter = LogFilter.all
     @State private var levelFilter = LogLevelFilter.all
     @State private var searchText = ""
@@ -177,6 +180,9 @@ struct LogsView: View {
                         showingClearLogsConfirmation: $showingClearLogsConfirmation,
                         onReturnToBottom: { followRequest += 1 }
                     )
+                }
+                if #available(iOS 26.0, *), compactTabLayout {
+                    DefaultToolbarItem(kind: .search, placement: .bottomBar)
                 }
             }
             #endif
