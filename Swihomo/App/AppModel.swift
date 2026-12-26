@@ -55,6 +55,7 @@ final class AppModel {
     }
 
     private struct CachedCandidates {
+        let groupRevision: UInt64
         let candidates: [String]
         let delayRevision: UInt64
         let criterion: ProxyNodeSortCriterion
@@ -546,24 +547,27 @@ final class AppModel {
         do {
             let groups = try await controller.proxyGroups()
             guard generation == proxyRefreshGeneration else { return }
-            recordOriginalProxyOrder(groups)
-            if groups != proxyGroups {
+            let groupsChanged = groups != proxyGroups
+            if groupsChanged || originalProxyGroupIndices.isEmpty {
+                recordOriginalProxyOrder(groups)
+            }
+            if groupsChanged {
                 setProxyGroups(groups)
-            }
-            let candidates = Set(groups.flatMap(\.candidates))
-            var removedAnyDelay = false
-            let prunedDelays = delays.filter { candidates.contains($0.key) }
-            if prunedDelays.count != delays.count {
-                delays = prunedDelays
-                removedAnyDelay = true
-            }
-            let prunedFailures = failedDelayTests.filter { candidates.contains($0.key) }
-            if prunedFailures.count != failedDelayTests.count {
-                failedDelayTests = prunedFailures
-            }
-            proxyNodeStates = proxyNodeStates.filter { candidates.contains($0.key) }
-            if removedAnyDelay {
-                scheduleDelaySortBump(immediate: true)
+                let candidates = Set(groups.flatMap(\.candidates))
+                var removedAnyDelay = false
+                let prunedDelays = delays.filter { candidates.contains($0.key) }
+                if prunedDelays.count != delays.count {
+                    delays = prunedDelays
+                    removedAnyDelay = true
+                }
+                let prunedFailures = failedDelayTests.filter { candidates.contains($0.key) }
+                if prunedFailures.count != failedDelayTests.count {
+                    failedDelayTests = prunedFailures
+                }
+                proxyNodeStates = proxyNodeStates.filter { candidates.contains($0.key) }
+                if removedAnyDelay {
+                    scheduleDelaySortBump(immediate: true)
+                }
             }
             if showErrors {
                 record(.info, module: "Proxies", "Loaded \(groups.count) proxy groups.")
@@ -764,7 +768,7 @@ final class AppModel {
            cached.delayRevision == effectiveDelayRevision,
            cached.criterion == criterion,
            cached.direction == direction,
-           cached.candidates == group.candidates {
+           cached.groupRevision == proxyGroupRevision || cached.candidates == group.candidates {
             return cached.sorted
         }
         let sorted = group.candidates.sorted { left, right in
@@ -801,6 +805,7 @@ final class AppModel {
             }
         }
         sortedCandidatesCache[group.id] = CachedCandidates(
+            groupRevision: proxyGroupRevision,
             candidates: group.candidates,
             delayRevision: effectiveDelayRevision,
             criterion: criterion,
