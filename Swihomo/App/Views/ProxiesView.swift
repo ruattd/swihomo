@@ -468,7 +468,7 @@ private struct SegmentedCardModifier: ViewModifier {
         #if os(iOS)
         Color(uiColor: .secondarySystemGroupedBackground)
         #else
-        colorScheme == .dark ? Color.white.opacity(0.075) : Color.white
+        colorScheme == .dark ? SurfaceMetrics.opaqueDarkCardFill : Color.white
         #endif
     }
 

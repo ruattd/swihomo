@@ -200,6 +200,21 @@ enum SurfaceMetrics {
     static let boxCornerRadius: Double = 14
     static let rowCornerRadius: Double = 11
     static let pageHorizontalPadding: CGFloat = 20
+    static let darkCanvasRGB: (red: Double, green: Double, blue: Double) = (0.115, 0.118, 0.130)
+    static let lightCanvasRGB: (red: Double, green: Double, blue: Double) = (0.935, 0.940, 0.952)
+    static let darkCardOverlayAlpha: Double = 0.075
+
+    /// Opaque dark card fill pre-composited from `white.opacity(darkCardOverlayAlpha)` over
+    /// `PageCanvasBackground` (`darkCanvasRGB`), preventing double-blended seams between
+    /// overlapping card segments on macOS Dark Mode.
+    static var opaqueDarkCardFill: Color {
+        let a = darkCardOverlayAlpha
+        return Color(
+            red: darkCanvasRGB.red * (1 - a) + a,
+            green: darkCanvasRGB.green * (1 - a) + a,
+            blue: darkCanvasRGB.blue * (1 - a) + a
+        )
+    }
     #else
     static let panelCornerRadius: Double = 22
     static let sectionCornerRadius: Double = 22
@@ -246,8 +261,8 @@ struct PageCanvasBackground: View {
             .allowsHitTesting(false)
         #else
         (colorScheme == .dark
-            ? Color(red: 0.115, green: 0.118, blue: 0.130)
-            : Color(red: 0.935, green: 0.940, blue: 0.952))
+            ? Color(red: SurfaceMetrics.darkCanvasRGB.red, green: SurfaceMetrics.darkCanvasRGB.green, blue: SurfaceMetrics.darkCanvasRGB.blue)
+            : Color(red: SurfaceMetrics.lightCanvasRGB.red, green: SurfaceMetrics.lightCanvasRGB.green, blue: SurfaceMetrics.lightCanvasRGB.blue))
             .ignoresSafeArea()
             .allowsHitTesting(false)
         #endif
@@ -426,7 +441,7 @@ private struct SurfaceCardStyle: ViewModifier {
         Color(uiColor: .secondarySystemGroupedBackground)
         #else
         if colorScheme == .dark {
-            Color.white.opacity(0.075)
+            Color.white.opacity(SurfaceMetrics.darkCardOverlayAlpha)
         } else {
             Color.white
         }
