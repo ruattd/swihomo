@@ -757,10 +757,12 @@ actor ProfileSyncEngine {
         }
         if !remoteUpserts.isEmpty || !remoteDeletions.isEmpty {
             do {
-                let (saveResults, deleteResults) = try await timed("push profile changes (\(remoteUpserts.count) saves, \(remoteDeletions.count) deletes)") {
+                let recordsToSave = remoteUpserts
+                let recordIDsToDelete = remoteDeletions
+                let (saveResults, deleteResults) = try await timed("push profile changes (\(recordsToSave.count) saves, \(recordIDsToDelete.count) deletes)") {
                     try await self.database.modifyRecords(
-                        saving: remoteUpserts,
-                        deleting: remoteDeletions,
+                        saving: recordsToSave,
+                        deleting: recordIDsToDelete,
                         savePolicy: .allKeys,
                         atomically: false
                     )
@@ -843,7 +845,7 @@ actor ProfileSyncEngine {
             )
         }
         for (_, result) in saveResults {
-            try result.get()
+            _ = try result.get()
         }
         return generation
     }
@@ -887,7 +889,10 @@ actor ProfileSyncEngine {
         var token: CKServerChangeToken?
         var moreComing = true
         while moreComing {
-            let result = try await timed("fetch zone changes") { try await self.database.recordZoneChanges(inZoneWith: self.zoneID, since: token) }
+            let currentToken = token
+            let result = try await timed("fetch zone changes") {
+                try await self.database.recordZoneChanges(inZoneWith: self.zoneID, since: currentToken)
+            }
             token = result.changeToken
             moreComing = result.moreComing
             for (recordID, changeResult) in result.modificationResultsByID {

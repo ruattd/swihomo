@@ -44,6 +44,23 @@ actor SharedProfileRepository {
         let subscriptionInfo: MihomoSubscriptionInfo?
     }
 
+    private struct StoragePaths {
+        let root: URL
+        let profiles: URL
+        let manifest: URL
+        let backupManifest: URL
+        let lock: URL
+    }
+
+    private struct BootstrapResult {
+        let lockFileDescriptor: Int32?
+        let isStorageReadOnly: Bool
+        let snapshot: ClientSnapshot
+        let contentsByID: [UUID: String]
+        let fileURLsByID: [UUID: URL]
+        let pendingError: Error?
+    }
+
     private struct LoadedStorage {
         let snapshot: ClientSnapshot
         let contentsByID: [UUID: String]
@@ -83,7 +100,7 @@ actor SharedProfileRepository {
             return
         }
 
-        guard let applicationSupport = fileManager.urls(
+        guard let applicationSupport = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first else {
@@ -99,30 +116,26 @@ actor SharedProfileRepository {
 
         let root = applicationSupport.appendingPathComponent("Swihomo", isDirectory: true)
         let profiles = root.appendingPathComponent("Profiles", isDirectory: true)
-        self.storageRoot = root
-        self.profilesRoot = profiles
-        self.manifestFile = root.appendingPathComponent("profiles.json")
-        self.backupManifestFile = root.appendingPathComponent("profiles.json.bak")
-        self.lockFile = root.appendingPathComponent("profiles.lock")
-        self.lockFileDescriptor = nil
+        let paths = StoragePaths(
+            root: root,
+            profiles: profiles,
+            manifest: root.appendingPathComponent("profiles.json"),
+            backupManifest: root.appendingPathComponent("profiles.json.bak"),
+            lock: root.appendingPathComponent("profiles.lock")
+        )
+        self.storageRoot = paths.root
+        self.profilesRoot = paths.profiles
+        self.manifestFile = paths.manifest
+        self.backupManifestFile = paths.backupManifest
+        self.lockFile = paths.lock
 
-        do {
-            try ensureDirectory(root)
-            try ensureDirectory(profiles)
-            acquireStorageLock()
-            if !isStorageReadOnly {
-                try repairStoragePermissions()
-            }
-            let loaded = try loadStorage()
-            self.snapshot = loaded.snapshot
-            self.profileContentsByID = loaded.contentsByID
-            self.profileFileURLs = loaded.fileURLsByID
-            if loaded.rebuilt, !isStorageReadOnly {
-                try save(loaded.snapshot)
-            }
-        } catch {
-            self.pendingInitializationError = error
-        }
+        let bootstrap = Self.bootstrapStorage(paths: paths, logger: logger)
+        self.lockFileDescriptor = bootstrap.lockFileDescriptor
+        self.isStorageReadOnly = bootstrap.isStorageReadOnly
+        self.snapshot = bootstrap.snapshot
+        self.profileContentsByID = bootstrap.contentsByID
+        self.profileFileURLs = bootstrap.fileURLsByID
+        self.pendingInitializationError = bootstrap.pendingError
     }
 
     deinit {
@@ -546,51 +559,113 @@ actor SharedProfileRepository {
         if let error = pendingInitializationError { throw error }
     }
 
-    private func acquireStorageLock() {
-        guard let lockFile else { return }
+    private static func bootstrapStorage(
+        paths: StoragePaths,
+        fileManager: FileManager = .default,
+        logger: Logger
+    ) -> BootstrapResult {
+        var descriptor: Int32?
+        var isReadOnly = false
+        var snapshot = ClientSnapshot.empty()
+        var contentsByID: [UUID: String] = [:]
+        var fileURLsByID: [UUID: URL] = [:]
+        var pendingError: Error?
+
+        do {
+            try ensureDirectory(paths.root, fileManager: fileManager)
+            try ensureDirectory(paths.profiles, fileManager: fileManager)
+            let lock = acquireStorageLock(at: paths.lock, logger: logger)
+            descriptor = lock.descriptor
+            isReadOnly = lock.isReadOnly
+            if !isReadOnly {
+                try repairStoragePermissions(paths: paths, fileManager: fileManager)
+            }
+            let loaded = try loadStorage(
+                paths: paths,
+                isReadOnly: isReadOnly,
+                fileManager: fileManager,
+                logger: logger
+            )
+            snapshot = loaded.snapshot
+            contentsByID = loaded.contentsByID
+            fileURLsByID = loaded.fileURLsByID
+            if loaded.rebuilt, !isReadOnly {
+                try writeManifest(loaded.snapshot, paths: paths, fileManager: fileManager)
+            }
+        } catch {
+            pendingError = error
+        }
+
+        return BootstrapResult(
+            lockFileDescriptor: descriptor,
+            isStorageReadOnly: isReadOnly,
+            snapshot: snapshot,
+            contentsByID: contentsByID,
+            fileURLsByID: fileURLsByID,
+            pendingError: pendingError
+        )
+    }
+
+    private static func acquireStorageLock(at lockFile: URL, logger: Logger) -> (descriptor: Int32?, isReadOnly: Bool) {
         // O_EXLOCK | O_NONBLOCK atomically acquires a non-blocking exclusive
         // flock(2) lock at open time; closing the descriptor releases it.
         let descriptor = lockFile.path.withCString { path in
             Darwin.open(path, O_RDWR | O_CREAT | O_EXLOCK | O_NONBLOCK, mode_t(0o600))
         }
         guard descriptor >= 0 else {
-            isStorageReadOnly = true
             let openError = errno
             if openError == EAGAIN {
                 logger.error("profiles.lock is held by another instance; profile storage is read-only.")
             } else {
                 logger.error("Unable to open profiles.lock (errno \(openError)); profile storage is read-only.")
             }
-            return
+            return (nil, true)
         }
         _ = Darwin.chmod(lockFile.path, mode_t(0o600))
-        lockFileDescriptor = descriptor
+        return (descriptor, false)
     }
 
-    private func loadStorage() throws -> LoadedStorage {
-        let primaryExists = manifestFile.map { fileManager.fileExists(atPath: $0.path) } ?? false
-        let backupExists = backupManifestFile.map { fileManager.fileExists(atPath: $0.path) } ?? false
+    private static func loadStorage(
+        paths: StoragePaths,
+        isReadOnly: Bool,
+        fileManager: FileManager = .default,
+        logger: Logger
+    ) throws -> LoadedStorage {
+        let primaryExists = fileManager.fileExists(atPath: paths.manifest.path)
+        let backupExists = fileManager.fileExists(atPath: paths.backupManifest.path)
 
-        if primaryExists, let manifestFile, let snapshot = try? decodeManifest(at: manifestFile) {
-            return try loadProfileContents(for: snapshot, rebuilt: false)
+        if primaryExists, let snapshot = try? decodeManifest(at: paths.manifest) {
+            return try loadProfileContents(for: snapshot, profilesRoot: paths.profiles, rebuilt: false)
         }
-        if backupExists, let backupManifestFile, let snapshot = try? decodeManifest(at: backupManifestFile) {
-            return try loadProfileContents(for: snapshot, rebuilt: false)
+        if backupExists, let snapshot = try? decodeManifest(at: paths.backupManifest) {
+            return try loadProfileContents(for: snapshot, profilesRoot: paths.profiles, rebuilt: false)
         }
 
         if primaryExists || backupExists {
-            if !isStorageReadOnly {
-                if primaryExists, let manifestFile {
-                    archiveCorruptManifest(at: manifestFile, isBackup: false, primaryExists: primaryExists)
+            if !isReadOnly {
+                if primaryExists {
+                    archiveCorruptManifest(
+                        at: paths.manifest,
+                        isBackup: false,
+                        primaryExists: primaryExists,
+                        fileManager: fileManager,
+                        logger: logger
+                    )
                 }
-                if backupExists, let backupManifestFile {
-                    archiveCorruptManifest(at: backupManifestFile, isBackup: true, primaryExists: primaryExists)
+                if backupExists {
+                    archiveCorruptManifest(
+                        at: paths.backupManifest,
+                        isBackup: true,
+                        primaryExists: primaryExists,
+                        fileManager: fileManager,
+                        logger: logger
+                    )
                 }
             }
             logger.warning("Both profile manifests were undecodable; rebuilding metadata from local YAML files.")
         }
 
-        let rebuilt = try rebuildManifestFromProfiles()
+        let rebuilt = try rebuildManifestFromProfiles(profilesRoot: paths.profiles, fileManager: fileManager)
         return LoadedStorage(
             snapshot: rebuilt.snapshot,
             contentsByID: rebuilt.contentsByID,
@@ -599,18 +674,22 @@ actor SharedProfileRepository {
         )
     }
 
-    private func decodeManifest(at url: URL) throws -> ClientSnapshot {
+    private static func decodeManifest(at url: URL) throws -> ClientSnapshot {
         let data = try Data(contentsOf: url)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try decoder.decode(ClientSnapshot.self, from: data)
     }
 
-    private func loadProfileContents(for snapshot: ClientSnapshot, rebuilt: Bool) throws -> LoadedStorage {
+    private static func loadProfileContents(
+        for snapshot: ClientSnapshot,
+        profilesRoot: URL,
+        rebuilt: Bool
+    ) throws -> LoadedStorage {
         var contentsByID: [UUID: String] = [:]
         var fileURLsByID: [UUID: URL] = [:]
         for profile in snapshot.profiles {
-            let url = try canonicalConfigurationURL(for: profile.id)
+            let url = profilesRoot.appendingPathComponent("\(profile.id.uuidString).yaml")
             contentsByID[profile.id] = try String(contentsOf: url, encoding: .utf8)
             fileURLsByID[profile.id] = url
         }
@@ -622,10 +701,10 @@ actor SharedProfileRepository {
         )
     }
 
-    private func rebuildManifestFromProfiles() throws -> LoadedStorage {
-        guard let profilesRoot else {
-            throw ClientError.storageUnavailable
-        }
+    private static func rebuildManifestFromProfiles(
+        profilesRoot: URL,
+        fileManager: FileManager = .default
+    ) throws -> LoadedStorage {
         let files = try fileManager.contentsOfDirectory(
             at: profilesRoot,
             includingPropertiesForKeys: nil,
@@ -677,7 +756,13 @@ actor SharedProfileRepository {
         )
     }
 
-    private func archiveCorruptManifest(at url: URL, isBackup: Bool, primaryExists: Bool) {
+    private static func archiveCorruptManifest(
+        at url: URL,
+        isBackup: Bool,
+        primaryExists: Bool,
+        fileManager: FileManager = .default,
+        logger: Logger
+    ) {
         let timestamp = Int(Date.now.timeIntervalSince1970 * 1_000)
         let suffix = isBackup && primaryExists ? "-backup" : ""
         var destination = url.deletingLastPathComponent()
@@ -693,36 +778,77 @@ actor SharedProfileRepository {
         }
     }
 
-    private func repairStoragePermissions() throws {
-        if let storageRoot {
-            try setPermissions(storageRoot, to: 0o700)
+    private static func repairStoragePermissions(
+        paths: StoragePaths,
+        fileManager: FileManager = .default
+    ) throws {
+        try setPermissions(paths.root, to: 0o700, fileManager: fileManager)
+        try setPermissions(paths.profiles, to: 0o700, fileManager: fileManager)
+        let files = try fileManager.contentsOfDirectory(
+            at: paths.profiles,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        )
+        for file in files where file.pathExtension.lowercased() == "yaml" {
+            try setPermissions(file, to: 0o600, fileManager: fileManager)
         }
-        if let profilesRoot {
-            try setPermissions(profilesRoot, to: 0o700)
-            let files = try fileManager.contentsOfDirectory(
-                at: profilesRoot,
-                includingPropertiesForKeys: nil,
-                options: [.skipsHiddenFiles]
-            )
-            for file in files where file.pathExtension.lowercased() == "yaml" {
-                try setPermissions(file, to: 0o600)
-            }
+        if fileManager.fileExists(atPath: paths.manifest.path) {
+            try setPermissions(paths.manifest, to: 0o600, fileManager: fileManager)
         }
-        if let manifestFile, fileManager.fileExists(atPath: manifestFile.path) {
-            try setPermissions(manifestFile, to: 0o600)
+        if fileManager.fileExists(atPath: paths.backupManifest.path) {
+            try setPermissions(paths.backupManifest, to: 0o600, fileManager: fileManager)
         }
-        if let backupManifestFile, fileManager.fileExists(atPath: backupManifestFile.path) {
-            try setPermissions(backupManifestFile, to: 0o600)
+    }
+
+    private static func ensureDirectory(_ url: URL, fileManager: FileManager = .default) throws {
+        try fileManager.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try setPermissions(url, to: 0o700, fileManager: fileManager)
+    }
+
+    private static func setPermissions(_ url: URL, to permissions: Int, fileManager: FileManager = .default) throws {
+        try fileManager.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+    }
+
+    private static func writeManifest(
+        _ snapshot: ClientSnapshot,
+        paths: StoragePaths,
+        fileManager: FileManager = .default
+    ) throws {
+        try ensureDirectory(paths.root, fileManager: fileManager)
+        try ensureDirectory(paths.profiles, fileManager: fileManager)
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(snapshot)
+        try atomicWrite(data, to: paths.manifest, fileManager: fileManager)
+        try atomicWrite(data, to: paths.backupManifest, fileManager: fileManager)
+    }
+
+    private static func atomicWrite(
+        _ data: Data,
+        to destination: URL,
+        fileManager: FileManager = .default
+    ) throws {
+        let temporary = destination.deletingLastPathComponent().appendingPathComponent(
+            ".\(destination.lastPathComponent).\(UUID().uuidString).tmp"
+        )
+        defer { try? fileManager.removeItem(at: temporary) }
+        try data.write(to: temporary)
+        guard Darwin.chmod(temporary.path, mode_t(0o600)) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: temporary.path])
+        }
+        guard Darwin.rename(temporary.path, destination.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: destination.path])
         }
     }
 
     private func ensureDirectory(_ url: URL) throws {
-        try fileManager.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        try setPermissions(url, to: 0o700)
+        try Self.ensureDirectory(url, fileManager: fileManager)
     }
 
     private func setPermissions(_ url: URL, to permissions: Int) throws {
-        try fileManager.setAttributes([.posixPermissions: permissions], ofItemAtPath: url.path)
+        try Self.setPermissions(url, to: permissions, fileManager: fileManager)
     }
 
     private func manifestURL() throws -> URL {
@@ -757,37 +883,19 @@ actor SharedProfileRepository {
 
     private func save(_ snapshot: ClientSnapshot) throws {
         let root = try storageDirectory()
-        let profiles = try profilesDirectory()
-        try ensureDirectory(root)
-        try ensureDirectory(profiles)
-
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        let data = try encoder.encode(snapshot)
-        let manifest = try manifestURL()
-        try atomicWrite(data, to: manifest)
-        let backup = try backupManifestURL()
-        try atomicWrite(data, to: backup)
+        let paths = StoragePaths(
+            root: root,
+            profiles: try profilesDirectory(),
+            manifest: try manifestURL(),
+            backupManifest: try backupManifestURL(),
+            lock: lockFile ?? root.appendingPathComponent("profiles.lock")
+        )
+        try Self.writeManifest(snapshot, paths: paths, fileManager: fileManager)
 
         if suppressSaveObserver {
             suppressSaveObserver = false
         } else {
             snapshotSaveObserver?(snapshot)
-        }
-    }
-
-    private func atomicWrite(_ data: Data, to destination: URL) throws {
-        let temporary = destination.deletingLastPathComponent().appendingPathComponent(
-            ".\(destination.lastPathComponent).\(UUID().uuidString).tmp"
-        )
-        defer { try? fileManager.removeItem(at: temporary) }
-        try data.write(to: temporary)
-        guard Darwin.chmod(temporary.path, mode_t(0o600)) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: temporary.path])
-        }
-        guard Darwin.rename(temporary.path, destination.path) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSFilePathErrorKey: destination.path])
         }
     }
 
