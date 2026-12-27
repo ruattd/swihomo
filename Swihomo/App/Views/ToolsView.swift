@@ -1,27 +1,67 @@
 import SwiftUI
 
-/// A utility entry on the Tools page. Placeholder set until real tools land.
+/// A utility entry on the Tools page, grouped by category across sidebar and compact layouts.
 struct Tool: Identifiable {
+    enum Category: CaseIterable, Identifiable {
+        case sync
+        case network
+        case debug
+
+        var id: Self { self }
+
+        var titleKey: LocalizedStringKey? {
+            switch self {
+            case .sync: nil
+            case .network: "tools.section.network"
+            case .debug: "tools.section.debug"
+            }
+        }
+    }
+
     let id: String
+    let category: Category
     let titleKey: LocalizedStringKey
     let icon: String
     let tint: Color
 
-    static let placeholderTools: [Tool] = [
-        Tool(id: "icloudSync", titleKey: "tools.iCloudSync", icon: "icloud", tint: .blue),
-        Tool(id: "speedTest", titleKey: "tools.speedTest", icon: "speedometer", tint: .orange),
-        Tool(id: "ping", titleKey: "tools.ping", icon: "dot.radiowaves.right", tint: .green),
-        Tool(id: "dnsLookup", titleKey: "tools.dnsLookup", icon: "magnifyingglass", tint: .purple),
+    static let allTools: [Tool] = [
+        Tool(id: "icloudSync", category: .sync, titleKey: "tools.iCloudSync", icon: "icloud", tint: .blue),
+        Tool(id: "speedTest", category: .network, titleKey: "tools.speedTest", icon: "speedometer", tint: .orange),
+        Tool(id: "ping", category: .network, titleKey: "tools.ping", icon: "dot.radiowaves.right", tint: .green),
+        Tool(id: "dnsLookup", category: .network, titleKey: "tools.dnsLookup", icon: "magnifyingglass", tint: .purple),
+        Tool(id: "ipCheck", category: .network, titleKey: "tools.ipCheck", icon: "globe", tint: .cyan),
+        Tool(id: "httpProbe", category: .debug, titleKey: "tools.httpProbe", icon: "bolt.horizontal.circle", tint: .teal),
+        Tool(id: "rules", category: .debug, titleKey: "tools.rules", icon: "list.bullet.rectangle", tint: .indigo),
+        Tool(id: "coreDiagnostics", category: .debug, titleKey: "tools.coreDiagnostics", icon: "stethoscope", tint: .pink),
     ]
+
+    static func tools(in category: Category) -> [Tool] {
+        allTools.filter { $0.category == category }
+    }
 
     /// Detail page for a tool id, shared by the macOS detail-column page host
     /// and the iOS typed-stack destinations.
     @ViewBuilder
     static func detailView(id: String) -> some View {
-        if id == "icloudSync" {
+        switch id {
+        case "icloudSync":
             ICloudSyncSettingsView()
-        } else if let tool = placeholderTools.first(where: { $0.id == id }) {
-            ToolPlaceholderView(tool: tool)
+        case "speedTest":
+            SpeedTestView()
+        case "ping":
+            PingToolView()
+        case "dnsLookup":
+            DNSLookupView()
+        case "ipCheck":
+            IPCheckView()
+        case "httpProbe":
+            HTTPProbeView()
+        case "rules":
+            RulesInspectorView()
+        case "coreDiagnostics":
+            CoreDiagnosticsView()
+        default:
+            EmptyView()
         }
     }
 }
@@ -71,35 +111,23 @@ struct ToolsView: View {
         toolsList
         #else
         if compactTabLayout {
-            PageScrollContainer {
-                SurfaceSection {
-                    ForEach(Array(Tool.placeholderTools.enumerated()), id: \.element.id) { index, tool in
-                        if index > 0 {
-                            SurfaceDivider(leadingInset: 62)
-                        }
-                        Button {
-                            onSelectTool?(tool)
-                        } label: {
-                            HStack(spacing: 12) {
-                                IconBadge(
-                                    systemName: tool.icon,
-                                    tint: tool.tint,
-                                    size: 34,
-                                    iconSize: 16,
-                                    cornerRadius: 10
-                                )
-                                Text(tool.titleKey)
-                                    .font(.body.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                Spacer(minLength: 8)
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.tertiary)
+            PageScrollContainer(spacing: 16) {
+                ForEach(Tool.Category.allCases) { category in
+                    let categoryTools = Tool.tools(in: category)
+                    if !categoryTools.isEmpty {
+                        if let titleKey = category.titleKey {
+                            SurfaceSection {
+                                Text(titleKey)
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                            } content: {
+                                compactToolRows(categoryTools)
                             }
-                            .surfaceRow()
-                            .contentShape(Rectangle())
+                        } else {
+                            SurfaceSection {
+                                compactToolRows(categoryTools)
+                            }
                         }
-                        .buttonStyle(SurfaceRowButtonStyle())
                     }
                 }
             }
@@ -116,14 +144,58 @@ struct ToolsView: View {
         #endif
     }
 
+    private func compactToolRows(_ tools: [Tool]) -> some View {
+        ForEach(Array(tools.enumerated()), id: \.element.id) { index, tool in
+            if index > 0 {
+                SurfaceDivider(leadingInset: 62)
+            }
+            Button {
+                onSelectTool?(tool)
+            } label: {
+                HStack(spacing: 12) {
+                    IconBadge(
+                        systemName: tool.icon,
+                        tint: tool.tint,
+                        size: 34,
+                        iconSize: 16,
+                        cornerRadius: 10
+                    )
+                    Text(tool.titleKey)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .surfaceRow()
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(SurfaceRowButtonStyle())
+        }
+    }
+
     private var sidebarToolsStack: some View {
-        VStack(spacing: 2) {
-            ForEach(Tool.placeholderTools) { tool in
-                SidebarToolRow(
-                    tool: tool,
-                    isSelected: currentSelectedTool?.id == tool.id,
-                    action: { onSelectTool?(tool) }
-                )
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Tool.Category.allCases) { category in
+                let categoryTools = Tool.tools(in: category)
+                if !categoryTools.isEmpty {
+                    if let titleKey = category.titleKey {
+                        Text(titleKey)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.top, 12)
+                            .padding(.bottom, 3)
+                    }
+                    ForEach(categoryTools) { tool in
+                        SidebarToolRow(
+                            tool: tool,
+                            isSelected: currentSelectedTool?.id == tool.id,
+                            action: { onSelectTool?(tool) }
+                        )
+                    }
+                }
             }
         }
         .backgroundPreferenceValue(SidebarRowBoundsKey<String>.self) { anchors in
@@ -301,22 +373,5 @@ private struct SidebarToolRow: View {
         .onHover { isHovered = $0 }
         #endif
         .accessibilityAddTraits(isSelected ? [.isSelected] : [])
-    }
-}
-
-struct ToolPlaceholderView: View {
-    let tool: Tool
-
-    // Chrome (title, back) is owned by the hosting container on every
-    // platform: the macOS detail column and the iOS navigation stacks.
-    var body: some View {
-        ContentUnavailableView {
-            Label(tool.titleKey, systemImage: tool.icon)
-        } description: {
-            Text("tools.placeholder")
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PageCanvasBackground())
-        .detailPageTitle(tool.titleKey)
     }
 }

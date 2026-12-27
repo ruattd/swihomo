@@ -966,3 +966,376 @@ enum ClientError: LocalizedError {
         }
     }
 }
+
+struct MihomoDNSQuestion: Decodable, Hashable, Sendable {
+    let name: String
+    let qtype: Int
+    let qclass: Int
+
+    private enum CodingKeys: String, CodingKey {
+        case name = "Name"
+        case qtype = "Qtype"
+        case qclass = "Qclass"
+    }
+
+    init(name: String, qtype: Int, qclass: Int = 1) {
+        self.name = name
+        self.qtype = qtype
+        self.qclass = qclass
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        qtype = try container.decodeIfPresent(Int.self, forKey: .qtype) ?? 1
+        qclass = try container.decodeIfPresent(Int.self, forKey: .qclass) ?? 1
+    }
+}
+
+struct MihomoDNSRecord: Decodable, Hashable, Sendable {
+    let name: String
+    let type: Int
+    let ttl: Int
+    let data: String
+
+    private enum CodingKeys: String, CodingKey {
+        case name
+        case type
+        case ttl = "TTL"
+        case data
+    }
+
+    init(name: String, type: Int, ttl: Int, data: String) {
+        self.name = name
+        self.type = type
+        self.ttl = ttl
+        self.data = data
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        type = try container.decodeIfPresent(Int.self, forKey: .type) ?? 0
+        ttl = try container.decodeIfPresent(Int.self, forKey: .ttl) ?? 0
+        data = try container.decodeIfPresent(String.self, forKey: .data) ?? ""
+    }
+
+    var typeName: String {
+        switch type {
+        case 1: "A"
+        case 2: "NS"
+        case 5: "CNAME"
+        case 6: "SOA"
+        case 12: "PTR"
+        case 15: "MX"
+        case 16: "TXT"
+        case 28: "AAAA"
+        case 33: "SRV"
+        case 65: "HTTPS"
+        default: "TYPE\(type)"
+        }
+    }
+
+    var isFakeIP: Bool {
+        type == 1 && (data.hasPrefix("198.18.") || data.hasPrefix("198.19."))
+    }
+}
+
+struct MihomoDNSQueryResponse: Decodable, Hashable, Sendable {
+    let status: Int
+    let tc: Bool
+    let rd: Bool
+    let ra: Bool
+    let ad: Bool
+    let cd: Bool
+    let question: [MihomoDNSQuestion]
+    let answer: [MihomoDNSRecord]
+    let authority: [MihomoDNSRecord]
+    let additional: [MihomoDNSRecord]
+
+    private enum CodingKeys: String, CodingKey {
+        case status = "Status"
+        case tc = "TC"
+        case rd = "RD"
+        case ra = "RA"
+        case ad = "AD"
+        case cd = "CD"
+        case question = "Question"
+        case answer = "Answer"
+        case authority = "Authority"
+        case additional = "Additional"
+    }
+
+    init(
+        status: Int,
+        tc: Bool = false,
+        rd: Bool = true,
+        ra: Bool = true,
+        ad: Bool = false,
+        cd: Bool = false,
+        question: [MihomoDNSQuestion] = [],
+        answer: [MihomoDNSRecord] = [],
+        authority: [MihomoDNSRecord] = [],
+        additional: [MihomoDNSRecord] = []
+    ) {
+        self.status = status
+        self.tc = tc
+        self.rd = rd
+        self.ra = ra
+        self.ad = ad
+        self.cd = cd
+        self.question = question
+        self.answer = answer
+        self.authority = authority
+        self.additional = additional
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        status = try container.decodeIfPresent(Int.self, forKey: .status) ?? 0
+        tc = try container.decodeIfPresent(Bool.self, forKey: .tc) ?? false
+        rd = try container.decodeIfPresent(Bool.self, forKey: .rd) ?? false
+        ra = try container.decodeIfPresent(Bool.self, forKey: .ra) ?? false
+        ad = try container.decodeIfPresent(Bool.self, forKey: .ad) ?? false
+        cd = try container.decodeIfPresent(Bool.self, forKey: .cd) ?? false
+        question = try container.decodeIfPresent([MihomoDNSQuestion].self, forKey: .question) ?? []
+        answer = try container.decodeIfPresent([MihomoDNSRecord].self, forKey: .answer) ?? []
+        authority = try container.decodeIfPresent([MihomoDNSRecord].self, forKey: .authority) ?? []
+        additional = try container.decodeIfPresent([MihomoDNSRecord].self, forKey: .additional) ?? []
+    }
+
+    var statusName: String {
+        switch status {
+        case 0: "NOERROR"
+        case 1: "FORMERR"
+        case 2: "SERVFAIL"
+        case 3: "NXDOMAIN"
+        case 4: "NOTIMP"
+        case 5: "REFUSED"
+        default: "RCODE \(status)"
+        }
+    }
+}
+
+struct MihomoRuleExtra: Decodable, Hashable, Sendable {
+    let disabled: Bool
+    let hitCount: UInt64
+    let hitAt: String?
+    let missCount: UInt64
+    let missAt: String?
+
+    init(
+        disabled: Bool,
+        hitCount: UInt64,
+        hitAt: String? = nil,
+        missCount: UInt64 = 0,
+        missAt: String? = nil
+    ) {
+        self.disabled = disabled
+        self.hitCount = hitCount
+        self.hitAt = hitAt
+        self.missCount = missCount
+        self.missAt = missAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case disabled
+        case hitCount
+        case hitAt
+        case missCount
+        case missAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        disabled = try container.decodeIfPresent(Bool.self, forKey: .disabled) ?? false
+        hitCount = try container.decodeIfPresent(UInt64.self, forKey: .hitCount) ?? 0
+        hitAt = try container.decodeIfPresent(String.self, forKey: .hitAt)
+        missCount = try container.decodeIfPresent(UInt64.self, forKey: .missCount) ?? 0
+        missAt = try container.decodeIfPresent(String.self, forKey: .missAt)
+    }
+}
+
+struct MihomoRule: Decodable, Identifiable, Hashable, Sendable {
+    let index: Int
+    let type: String
+    let payload: String
+    let proxy: String
+    let size: Int
+    let extra: MihomoRuleExtra?
+
+    var id: Int { index }
+
+    init(
+        index: Int,
+        type: String,
+        payload: String,
+        proxy: String,
+        size: Int = -1,
+        extra: MihomoRuleExtra? = nil
+    ) {
+        self.index = index
+        self.type = type
+        self.payload = payload
+        self.proxy = proxy
+        self.size = size
+        self.extra = extra
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case index
+        case type
+        case payload
+        case proxy
+        case size
+        case extra
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
+        type = try container.decodeIfPresent(String.self, forKey: .type) ?? ""
+        payload = try container.decodeIfPresent(String.self, forKey: .payload) ?? ""
+        proxy = try container.decodeIfPresent(String.self, forKey: .proxy) ?? ""
+        size = try container.decodeIfPresent(Int.self, forKey: .size) ?? -1
+        extra = try container.decodeIfPresent(MihomoRuleExtra.self, forKey: .extra)
+    }
+}
+
+struct MihomoRulesResponse: Decodable, Sendable {
+    let rules: [MihomoRule]
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        rules = try container.decodeIfPresent([MihomoRule].self, forKey: .rules) ?? []
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case rules
+    }
+}
+
+struct MihomoMemoryFrame: Decodable, Equatable, Sendable {
+    let inuse: UInt64
+    let oslimit: UInt64
+
+    init(inuse: UInt64, oslimit: UInt64 = 0) {
+        self.inuse = inuse
+        self.oslimit = oslimit
+    }
+}
+
+struct MihomoVersionInfo: Decodable, Equatable, Sendable {
+    let meta: Bool
+    let version: String
+
+    init(meta: Bool, version: String) {
+        self.meta = meta
+        self.version = version
+    }
+}
+
+struct MihomoRuntimeTunConfig: Decodable, Equatable, Sendable {
+    let enable: Bool
+    let device: String?
+    let stack: String?
+    let dnsMode: String?
+    let mtu: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case enable
+        case device
+        case stack
+        case dnsMode = "dns-mode"
+        case mtu
+    }
+
+    init(
+        enable: Bool,
+        device: String? = nil,
+        stack: String? = nil,
+        dnsMode: String? = nil,
+        mtu: Int? = nil
+    ) {
+        self.enable = enable
+        self.device = device
+        self.stack = stack
+        self.dnsMode = dnsMode
+        self.mtu = mtu
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enable = try container.decodeIfPresent(Bool.self, forKey: .enable) ?? false
+        device = try container.decodeIfPresent(String.self, forKey: .device)
+        stack = try container.decodeIfPresent(String.self, forKey: .stack)
+        dnsMode = try container.decodeIfPresent(String.self, forKey: .dnsMode)
+        mtu = try container.decodeIfPresent(Int.self, forKey: .mtu)
+    }
+}
+
+struct MihomoRuntimeConfig: Decodable, Equatable, Sendable {
+    let mode: String?
+    let logLevel: String?
+    let mixedPort: Int?
+    let port: Int?
+    let socksPort: Int?
+    let allowLan: Bool?
+    let ipv6: Bool?
+    let bindAddress: String?
+    let unifiedDelay: Bool?
+    let sniffing: Bool?
+    let tcpConcurrent: Bool?
+    let findProcessMode: String?
+    let interfaceName: String?
+    let tun: MihomoRuntimeTunConfig?
+
+    private enum CodingKeys: String, CodingKey {
+        case mode
+        case logLevel = "log-level"
+        case mixedPort = "mixed-port"
+        case port
+        case socksPort = "socks-port"
+        case allowLan = "allow-lan"
+        case ipv6
+        case bindAddress = "bind-address"
+        case unifiedDelay = "unified-delay"
+        case sniffing
+        case tcpConcurrent = "tcp-concurrent"
+        case findProcessMode = "find-process-mode"
+        case interfaceName = "interface-name"
+        case tun
+    }
+
+    init(
+        mode: String? = nil,
+        logLevel: String? = nil,
+        mixedPort: Int? = nil,
+        port: Int? = nil,
+        socksPort: Int? = nil,
+        allowLan: Bool? = nil,
+        ipv6: Bool? = nil,
+        bindAddress: String? = nil,
+        unifiedDelay: Bool? = nil,
+        sniffing: Bool? = nil,
+        tcpConcurrent: Bool? = nil,
+        findProcessMode: String? = nil,
+        interfaceName: String? = nil,
+        tun: MihomoRuntimeTunConfig? = nil
+    ) {
+        self.mode = mode
+        self.logLevel = logLevel
+        self.mixedPort = mixedPort
+        self.port = port
+        self.socksPort = socksPort
+        self.allowLan = allowLan
+        self.ipv6 = ipv6
+        self.bindAddress = bindAddress
+        self.unifiedDelay = unifiedDelay
+        self.sniffing = sniffing
+        self.tcpConcurrent = tcpConcurrent
+        self.findProcessMode = findProcessMode
+        self.interfaceName = interfaceName
+        self.tun = tun
+    }
+}

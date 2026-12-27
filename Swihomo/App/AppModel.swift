@@ -81,6 +81,7 @@ final class AppModel {
     @ObservationIgnored private var logStore: PersistentLogStore?
     @ObservationIgnored private var demoProfileContents: [UUID: String] = [:]
     @ObservationIgnored private var demoResourceContents: [String: Data] = [:]
+    @ObservationIgnored private var demoDisabledRuleIndices: Set<Int> = []
     @ObservationIgnored private var coreLogPollingTask: Task<Void, Never>?
     /// Demo-mode fake tunnel: drips random logs while "connected".
     @ObservationIgnored private var demoLogTask: Task<Void, Never>?
@@ -1069,6 +1070,189 @@ final class AppModel {
         } catch {
             present(error, module: "Resources")
         }
+    }
+
+    // MARK: - Diagnostic Tool APIs
+
+    func queryCoreDNS(name: String, type: String) async throws -> MihomoDNSQueryResponse {
+        if screenshotDemoMode {
+            let fqdn = name.hasSuffix(".") ? name : "\(name)."
+            let upperType = type.uppercased()
+            let answers: [MihomoDNSRecord]
+            switch upperType {
+            case "AAAA":
+                answers = [MihomoDNSRecord(name: fqdn, type: 28, ttl: 120, data: "2606:2800:220:1:248:1893:25c8:1946")]
+            case "CNAME":
+                answers = [MihomoDNSRecord(name: fqdn, type: 5, ttl: 300, data: "edge.example.net.")]
+            case "TXT":
+                answers = [MihomoDNSRecord(name: fqdn, type: 16, ttl: 300, data: "\"v=spf1 include:_spf.example.net ~all\"")]
+            case "MX":
+                answers = [MihomoDNSRecord(name: fqdn, type: 15, ttl: 300, data: "10 mail.example.net.")]
+            case "NS":
+                answers = [MihomoDNSRecord(name: fqdn, type: 2, ttl: 3600, data: "ns1.example.net.")]
+            default:
+                answers = [MihomoDNSRecord(name: fqdn, type: 1, ttl: 1, data: "198.18.0.42")]
+            }
+            return MihomoDNSQueryResponse(
+                status: 0,
+                rd: true,
+                ra: true,
+                question: [MihomoDNSQuestion(name: fqdn, qtype: upperType == "AAAA" ? 28 : 1)],
+                answer: answers
+            )
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        return try await controller.queryDNS(name: name, type: type)
+    }
+
+    func fetchRules() async throws -> [MihomoRule] {
+        if screenshotDemoMode {
+            let seed: [(String, String, String, Int, UInt64)] = [
+                ("DOMAIN-SUFFIX", "apple.com", "DIRECT", -1, 142),
+                ("DOMAIN-SUFFIX", "google.com", "Auto Select", -1, 89),
+                ("DOMAIN-KEYWORD", "github", "Auto Select", -1, 34),
+                ("RULE-SET", "privacy", "REJECT", 12840, 27),
+                ("DOMAIN-SUFFIX", "netflix.com", "Streaming", -1, 18),
+                ("GEOIP", "CN", "DIRECT", 8642, 315),
+                ("IP-CIDR", "192.168.0.0/16", "DIRECT", -1, 56),
+                ("DOMAIN-SUFFIX", "openai.com", "Privacy Route", -1, 11),
+                ("MATCH", "", "Fallback", -1, 64)
+            ]
+            return seed.enumerated().map { index, item in
+                MihomoRule(
+                    index: index,
+                    type: item.0,
+                    payload: item.1,
+                    proxy: item.2,
+                    size: item.3,
+                    extra: MihomoRuleExtra(
+                        disabled: demoDisabledRuleIndices.contains(index),
+                        hitCount: item.4
+                    )
+                )
+            }
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        return try await controller.rules()
+    }
+
+    func setRuleDisabled(index: Int, disabled: Bool) async throws {
+        if screenshotDemoMode {
+            if disabled {
+                demoDisabledRuleIndices.insert(index)
+            } else {
+                demoDisabledRuleIndices.remove(index)
+            }
+            return
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        try await controller.setRuleDisabled(index: index, disabled: disabled)
+    }
+
+    func flushDNSCache() async throws {
+        if screenshotDemoMode {
+            record(.info, module: "Tools", "Flushed mihomo DNS cache.")
+            return
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        try await controller.flushDNSCache()
+        record(.info, module: "Tools", "Flushed mihomo DNS cache.")
+    }
+
+    func flushFakeIPPool() async throws {
+        if screenshotDemoMode {
+            record(.info, module: "Tools", "Flushed mihomo FakeIP pool.")
+            return
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        try await controller.flushFakeIPPool()
+        record(.info, module: "Tools", "Flushed mihomo FakeIP pool.")
+    }
+
+    func fetchRuntimeConfig() async throws -> MihomoRuntimeConfig {
+        if screenshotDemoMode {
+            return MihomoRuntimeConfig(
+                mode: snapshot.overrides.mode.rawValue,
+                logLevel: snapshot.overrides.logLevel.rawValue,
+                mixedPort: snapshot.overrides.mixedPort,
+                allowLan: snapshot.overrides.allowLAN,
+                ipv6: snapshot.overrides.ipv6Enabled,
+                bindAddress: "*",
+                unifiedDelay: true,
+                sniffing: true,
+                tcpConcurrent: true,
+                findProcessMode: "strict",
+                interfaceName: "en0",
+                tun: MihomoRuntimeTunConfig(
+                    enable: true,
+                    device: "utun4",
+                    stack: SettingsStore.shared.settings.packetTunnelIPStack.rawValue,
+                    dnsMode: "fake-ip",
+                    mtu: SettingsStore.shared.settings.packetTunnelMTU
+                )
+            )
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        return try await controller.runtimeConfig()
+    }
+
+    func fetchCoreVersion() async throws -> MihomoVersionInfo {
+        if screenshotDemoMode {
+            return MihomoVersionInfo(meta: true, version: MihomoCoreVersion.version)
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        return try await controller.coreVersion()
+    }
+
+    func memoryFrames() -> AsyncThrowingStream<MihomoMemoryFrame, Error> {
+        if screenshotDemoMode {
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    var step: UInt64 = 0
+                    while !Task.isCancelled {
+                        let base: UInt64 = 30_408_704
+                        let wave = (step % 6) * 524_288
+                        continuation.yield(MihomoMemoryFrame(inuse: base + wave, oslimit: 0))
+                        step += 1
+                        try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+        guard tunnelStatus == .connected else {
+            return AsyncThrowingStream { continuation in
+                continuation.finish(throwing: ClientError.tunnelUnavailable)
+            }
+        }
+        return controller.memoryFrames()
+    }
+
+    func probeProxyDelay(for node: String, testURL: URL) async throws -> Int? {
+        if screenshotDemoMode {
+            try await Task.sleep(nanoseconds: 120_000_000)
+            let base = delays[node] ?? 120
+            return max(10, base + Int.random(in: -15...25))
+        }
+        guard tunnelStatus == .connected else {
+            throw ClientError.tunnelUnavailable
+        }
+        return try await controller.delay(for: node, testURL: testURL)
     }
 
     private func reloadCoreLogs(showErrors: Bool) async {

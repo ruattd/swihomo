@@ -230,11 +230,111 @@ actor MihomoControllerClient {
         )
     }
 
+    func queryDNS(name: String, type: String) async throws -> MihomoDNSQueryResponse {
+        try await request(
+            path: "dns/query",
+            method: "GET",
+            queryItems: [
+                URLQueryItem(name: "name", value: name),
+                URLQueryItem(name: "type", value: type)
+            ],
+            extractErrorMessage: true
+        )
+    }
+
+    func rules() async throws -> [MihomoRule] {
+        let response: MihomoRulesResponse = try await request(
+            path: "rules",
+            method: "GET",
+            extractErrorMessage: true
+        )
+        return response.rules
+    }
+
+    func setRuleDisabled(index: Int, disabled: Bool) async throws {
+        // Go decodes PATCH /rules/disable as map[int]bool (a JSON object keyed by stringified index).
+        let payload = [String(index): disabled]
+        let body = try JSONEncoder().encode(payload)
+        let _: EmptyResponse = try await request(
+            path: "rules/disable",
+            method: "PATCH",
+            body: body,
+            extractErrorMessage: true
+        )
+    }
+
+    func flushDNSCache() async throws {
+        let _: EmptyResponse = try await request(
+            path: "cache/dns/flush",
+            method: "POST",
+            extractErrorMessage: true
+        )
+    }
+
+    func flushFakeIPPool() async throws {
+        let _: EmptyResponse = try await request(
+            path: "cache/fakeip/flush",
+            method: "POST",
+            extractErrorMessage: true
+        )
+    }
+
+    func runtimeConfig() async throws -> MihomoRuntimeConfig {
+        try await request(
+            path: "configs",
+            method: "GET",
+            extractErrorMessage: true
+        )
+    }
+
+    func coreVersion() async throws -> MihomoVersionInfo {
+        try await request(
+            path: "version",
+            method: "GET",
+            extractErrorMessage: true
+        )
+    }
+
+    /// Live memory frames from the /memory stream, carried over the IPC stream channel.
+    nonisolated func memoryFrames() -> AsyncThrowingStream<MihomoMemoryFrame, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let streamID = try await tunnel.openControllerStream(
+                        MihomoControllerRequest(path: "memory", method: "GET", body: nil, queryItems: [])
+                    )
+                    let decoder = JSONDecoder()
+                    var lineBuffer = Data()
+                    while !Task.isCancelled {
+                        let (chunk, eof) = try await tunnel.readControllerStream(streamID)
+                        lineBuffer.append(chunk)
+                        while let newlineIndex = lineBuffer.firstIndex(of: UInt8(ascii: "\n")) {
+                            let line = Data(lineBuffer.prefix(upTo: newlineIndex))
+                            lineBuffer = lineBuffer.suffix(from: lineBuffer.index(after: newlineIndex))
+                            if let frame = try? decoder.decode(MihomoMemoryFrame.self, from: line) {
+                                continuation.yield(frame)
+                            }
+                        }
+                        if eof { break }
+                    }
+                    await tunnel.closeControllerStream(streamID)
+                    continuation.finish()
+                } catch where error is CancellationError {
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     private func request<Response: Decodable>(
         path: String,
         method: String,
         body: Data? = nil,
-        queryItems: [URLQueryItem] = []
+        queryItems: [URLQueryItem] = [],
+        extractErrorMessage: Bool = false
     ) async throws -> Response {
         let message = MihomoControllerRequest(
             path: path,
@@ -253,6 +353,12 @@ actor MihomoControllerClient {
             throw ClientError.controllerRequestFailed("The Packet Tunnel did not return a controller response.")
         }
         guard (200..<300).contains(statusCode) else {
+            if extractErrorMessage,
+               let body = try? JSONDecoder().decode(MihomoErrorBody.self, from: response.body),
+               let message = body.message,
+               !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw ClientError.controllerRequestFailed(message)
+            }
             throw ClientError.httpFailure(statusCode)
         }
         if Response.self == EmptyResponse.self {
@@ -291,3 +397,6 @@ actor MihomoControllerClient {
 }
 
 private struct EmptyResponse: Decodable {}
+private struct MihomoErrorBody: Decodable {
+    let message: String?
+}

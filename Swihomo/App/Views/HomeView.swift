@@ -830,7 +830,7 @@ private struct CompactSectionTrailing: View {
                 mutedPill("\(model.logCount)")
             }
         case .tools:
-            mutedPill("\(Tool.placeholderTools.count)")
+            mutedPill("\(Tool.allTools.count)")
         default:
             EmptyView()
         }

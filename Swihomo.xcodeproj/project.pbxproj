@@ -61,6 +61,15 @@
 		100000000000000000000059 /* ProfileSyncEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000059 /* ProfileSyncEngine.swift */; };
 		100000000000000000000061 /* SyncStatusStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000061 /* SyncStatusStore.swift */; };
 		100000000000000000000060 /* ICloudSyncSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000060 /* ICloudSyncSettingsView.swift */; };
+		100000000000000000000062 /* NetworkDiagnosticsService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000062 /* NetworkDiagnosticsService.swift */; };
+		100000000000000000000063 /* ToolSharedComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000063 /* ToolSharedComponents.swift */; };
+		100000000000000000000064 /* SpeedTestView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000064 /* SpeedTestView.swift */; };
+		100000000000000000000065 /* PingToolView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000065 /* PingToolView.swift */; };
+		100000000000000000000066 /* DNSLookupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000066 /* DNSLookupView.swift */; };
+		100000000000000000000067 /* IPCheckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000067 /* IPCheckView.swift */; };
+		100000000000000000000068 /* HTTPProbeView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000068 /* HTTPProbeView.swift */; };
+		100000000000000000000069 /* RulesInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000069 /* RulesInspectorView.swift */; };
+		100000000000000000000070 /* CoreDiagnosticsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 200000000000000000000070 /* CoreDiagnosticsView.swift */; };
 		D000000000000000000000001 /* Yams in Frameworks */ = {isa = PBXBuildFile; productRef = D000000000000000000000003 /* Yams */; };
 		D000000000000000000000004 /* CodeEditorView in Frameworks */ = {isa = PBXBuildFile; productRef = D000000000000000000000006 /* CodeEditorView */; };
 		D000000000000000000000005 /* LanguageSupport in Frameworks */ = {isa = PBXBuildFile; productRef = D000000000000000000000007 /* LanguageSupport */; };
@@ -147,6 +156,15 @@
 		200000000000000000000061 /* SyncStatusStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncStatusStore.swift; sourceTree = "<group>"; };
 		200000000000000000000059 /* ProfileSyncEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProfileSyncEngine.swift; sourceTree = "<group>"; };
 		200000000000000000000060 /* ICloudSyncSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ICloudSyncSettingsView.swift; sourceTree = "<group>"; };
+		200000000000000000000062 /* NetworkDiagnosticsService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkDiagnosticsService.swift; sourceTree = "<group>"; };
+		200000000000000000000063 /* ToolSharedComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolSharedComponents.swift; sourceTree = "<group>"; };
+		200000000000000000000064 /* SpeedTestView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeedTestView.swift; sourceTree = "<group>"; };
+		200000000000000000000065 /* PingToolView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PingToolView.swift; sourceTree = "<group>"; };
+		200000000000000000000066 /* DNSLookupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DNSLookupView.swift; sourceTree = "<group>"; };
+		200000000000000000000067 /* IPCheckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPCheckView.swift; sourceTree = "<group>"; };
+		200000000000000000000068 /* HTTPProbeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPProbeView.swift; sourceTree = "<group>"; };
+		200000000000000000000069 /* RulesInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RulesInspectorView.swift; sourceTree = "<group>"; };
+		200000000000000000000070 /* CoreDiagnosticsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreDiagnosticsView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -236,6 +254,7 @@
 				200000000000000000000008 /* TunnelController.swift */,
 				200000000000000000000009 /* MihomoControllerClient.swift */,
 				200000000000000000000059 /* ProfileSyncEngine.swift */,
+				200000000000000000000062 /* NetworkDiagnosticsService.swift */,
 			);
 			path = Services;
 			sourceTree = "<group>";
@@ -292,6 +311,7 @@
 				200000000000000000000043 /* LogsView.swift */,
 				200000000000000000000055 /* ToolsView.swift */,
 				200000000000000000000060 /* ICloudSyncSettingsView.swift */,
+				400000000000000000000013 /* Tools */,
 				400000000000000000000012 /* Shared */,
 			);
 			path = Views;
@@ -312,6 +332,21 @@
 				200000000000000000000051 /* QRCodeScannerSheet.swift */,
 			);
 			path = Shared;
+			sourceTree = "<group>";
+		};
+		400000000000000000000013 /* Tools */ = {
+			isa = PBXGroup;
+			children = (
+				200000000000000000000063 /* ToolSharedComponents.swift */,
+				200000000000000000000064 /* SpeedTestView.swift */,
+				200000000000000000000065 /* PingToolView.swift */,
+				200000000000000000000066 /* DNSLookupView.swift */,
+				200000000000000000000067 /* IPCheckView.swift */,
+				200000000000000000000068 /* HTTPProbeView.swift */,
+				200000000000000000000069 /* RulesInspectorView.swift */,
+				200000000000000000000070 /* CoreDiagnosticsView.swift */,
+			);
+			path = Tools;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -504,6 +539,14 @@
 				100000000000000000000056 /* LayerSwapHost.swift in Sources */,
 				100000000000000000000055 /* ToolsView.swift in Sources */,
 				100000000000000000000060 /* ICloudSyncSettingsView.swift in Sources */,
+				100000000000000000000063 /* ToolSharedComponents.swift in Sources */,
+				100000000000000000000064 /* SpeedTestView.swift in Sources */,
+				100000000000000000000065 /* PingToolView.swift in Sources */,
+				100000000000000000000066 /* DNSLookupView.swift in Sources */,
+				100000000000000000000067 /* IPCheckView.swift in Sources */,
+				100000000000000000000068 /* HTTPProbeView.swift in Sources */,
+				100000000000000000000069 /* RulesInspectorView.swift in Sources */,
+				100000000000000000000070 /* CoreDiagnosticsView.swift in Sources */,
 				100000000000000000000050 /* ThemeOptionCard.swift in Sources */,
 				100000000000000000000051 /* QRCodeScannerSheet.swift in Sources */,
 				100000000000000000000003 /* AppModel.swift in Sources */,
@@ -515,6 +558,7 @@
 				100000000000000000000007 /* MihomoConfiguration.swift in Sources */,
 				100000000000000000000008 /* TunnelController.swift in Sources */,
 				100000000000000000000059 /* ProfileSyncEngine.swift in Sources */,
+				100000000000000000000062 /* NetworkDiagnosticsService.swift in Sources */,
 				100000000000000000000009 /* MihomoControllerClient.swift in Sources */,
 				100000000000000000000021 /* PersistentLogStore.swift in Sources */,
 				100000000000000000000023 /* MihomoCoreVersion.swift in Sources */,
