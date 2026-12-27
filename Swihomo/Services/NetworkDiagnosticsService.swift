@@ -598,8 +598,8 @@ enum NetworkDiagnostics {
         let metrics = delegate.latestTransactionMetrics
         let timing = makeTimingBreakdown(from: metrics)
 
-        let sortedHeaders = http.allHeaderFields
-            .map { key, value in
+        let sortedHeaders: [HTTPHeaderEntry] = http.allHeaderFields
+            .map { key, value -> HTTPHeaderEntry in
                 let name = String(describing: key)
                 let val = String(describing: value)
                 return HTTPHeaderEntry(id: "\(name.lowercased()):\(val)", name: name, value: val)
