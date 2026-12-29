@@ -107,7 +107,7 @@ jobs:
   build:
     name: Build signed packages
     needs: allocate-build-number
-    runs-on: macos-latest
+    runs-on: xcode-27
     environment: code-signing
     timeout-minutes: 60
     permissions:
