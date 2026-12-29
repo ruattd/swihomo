@@ -37,7 +37,7 @@ concurrency:
 jobs:
   build:
     name: Build unsigned iOS and macOS apps
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     steps:
       - name: Checkout source
@@ -47,30 +47,65 @@ jobs:
           submodules: recursive
           fetch-depth: 1
 
-      - name: Record Xcode version
-        id: xcode_version
-        shell: bash
-        run: |
-          set -euo pipefail
-          xcode_version="$(xcodebuild -version | tr -cs '[:alnum:]._-' '-')"
-          [[ -n "$xcode_version" ]] || {
-            printf '%s\n' 'xcodebuild -version returned an empty value.' >&2
-            exit 1
-          }
-          printf 'version=%s\n' "$xcode_version" >> "$GITHUB_OUTPUT"
-
-      - name: Restore Swift package cache
-        id: swift_package_cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          key: &swift_package_cache_key swift-packages-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode_version.outputs.version }}-${{ hashFiles('Swihomo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
-          path: &swift_package_cache_path ${{ runner.temp }}/Swihomo-SourcePackages
-
       - name: Prepare mihomo submodule
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/init-submodules.sh
+
+      - name: Restore Swift package cache
+        id: swift_package_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: &swift_package_cache_key swift-packages-v2-${{ runner.os }}-${{ runner.arch }}-toolchain-xcode-27.3-${{ hashFiles('Swihomo.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
+          path: &swift_package_cache_path ${{ runner.temp }}/Swihomo-SourcePackages
+
+      # toolchain-sha256 and toolchain-extras-sha256 pin the toolchain-xcode-27.3
+      # release assets; update them intentionally if upstream republishes 27.3.x.
+      - name: Set up Apple Xcode on ARM64 Linux
+        id: xcode
+        uses: owngoal-dev/xcodebuild-linux-action-arm64@0e217dab9b4aa8656b2f12c4d65c9d89686805cb # v1.3.0
+        with:
+          work-dir: /tmp/idroid-work
+          free-disk-space: 'true'
+          mount-workspace: 'true'
+          enable-network: 'true'
+          prepare-swiftpm: ${{ steps.swift_package_cache.outputs.cache-hit != 'true' && 'true' || 'false' }}
+          toolchain-mode: release
+          toolchain-repo: owngoal-dev/xcodebuild-linux-action-arm64
+          toolchain-tag: toolchain-xcode-27.3
+          toolchain-asset: xcode-27.3-trimmed.tar.zst
+          toolchain-extras-asset: xcode-27.3-metal.tar.zst
+          toolchain-sha256: c04a30720cd197c880d288b67346fccc023b634e8106d0053c4f115c22db745d
+          toolchain-extras-sha256: d3fcf4389ee0edd6821f0884a521d584800cf27ec87fbd7c8c39c7f52e9a3576
+
+      - name: Stage cached Swift packages into guest
+        if: steps.swift_package_cache.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+        run: |
+          set -euo pipefail
+          dest="$IDROID_ROOT/work/SourcePackages"
+          rm -rf "$dest"
+          mkdir -p "$IDROID_ROOT/work"
+          cp -a "$RUNNER_TEMP/Swihomo-SourcePackages" "$dest"
+
+      - name: Record Xcode version
+        id: xcode_version
+        shell: bash
+        env:
+          IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+          IDROID_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+        run: |
+          set -euo pipefail
+          raw_version="$("$IDROID_IKERNEL" --root "$IDROID_ROOT" --panel-port 0 /bin/sh -c 'export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer HOME=/var/root; /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -version' 2>/dev/null)"
+          xcode_version="$(printf '%s\n' "$raw_version" | grep -E '^(Xcode |Build version )' | tr -cs '[:alnum:]._-' '-' | sed -E 's/^-+//; s/-+$//')"
+          [[ -n "$xcode_version" ]] || {
+            printf '%s\n' 'xcodebuild -version returned an empty value.' >&2
+            exit 1
+          }
+          printf 'version=%s\n' "$xcode_version" >> "$GITHUB_OUTPUT"
 
       - name: Calculate MihomoCore cache key
         id: mihomo_cache_key
@@ -93,6 +128,14 @@ jobs:
             Vendor/MihomoCore.xcframework
             Swihomo/Shared/MihomoCoreVersion.swift
 
+      - name: Install LLVM cross-compilation tools
+        if: steps.mihomo_core_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang lld llvm
+
       - name: Set up Go
         if: steps.mihomo_core_cache.outputs.cache-hit != 'true'
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -102,6 +145,11 @@ jobs:
       - name: Build MihomoCore
         if: steps.mihomo_core_cache.outputs.cache-hit != 'true'
         shell: bash
+        env:
+          SWIHOMO_XCODE_ROOT: ${{ steps.xcode.outputs.root }}/Applications/Xcode.app
+          SWIHOMO_XCODEBUILD_RUNNER: ${{ steps.xcode.outputs.runner }}
+          SWIHOMO_IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+          SWIHOMO_IDROID_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
         run: |
           set -euo pipefail
           bash scripts/set-mihomo-version.sh
@@ -131,28 +179,53 @@ jobs:
             Vendor/MihomoCore.xcframework
             Swihomo/Shared/MihomoCoreVersion.swift
 
+      - name: Ensure zip is available
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v zip >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends zip
+          fi
+
       - name: Build and package iOS app
         shell: bash
         env:
-          # The workflow builds the core explicitly; the project's auto-build phase
-          # must not redo it.
-          SWIHOMO_SKIP_MIHOMO_BUILD: 'true'
+          IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+          IDROID_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+          IDROID_RUNNER: ${{ steps.xcode.outputs.runner }}
         run: |
           set -euo pipefail
-          ios_derived_data="$RUNNER_TEMP/Swihomo-iOS-DerivedData"
+          ios_derived_data="$IDROID_ROOT/work/derived-ios"
           rm -rf "$ios_derived_data" dist
           mkdir -p dist
 
-          xcodebuild build \
-            -project Swihomo.xcodeproj \
-            -scheme Swihomo \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$ios_derived_data" \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/Swihomo-SourcePackages" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=''
+          "$IDROID_RUNNER" \
+            --root "$IDROID_ROOT" \
+            --ikernel "$IDROID_IKERNEL" \
+            --timeout 1500 \
+            -- /bin/bash -c '
+              set -euo pipefail
+              cd /work/workspace
+              # The workflow builds the core explicitly; the project auto-build
+              # phase must not redo it. Export inside the guest because
+              # run-xcodebuild-linux.sh does not forward arbitrary host env vars.
+              export SWIHOMO_SKIP_MIHOMO_BUILD=true
+              xcodebuild build \
+                -project Swihomo.xcodeproj \
+                -scheme Swihomo \
+                -configuration Release \
+                -destination "generic/platform=iOS" \
+                -derivedDataPath /work/derived-ios \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY=""
+            '
 
           ios_apps=()
           while IFS= read -r app; do
@@ -163,27 +236,43 @@ jobs:
             exit 1
           }
 
-          ditto -c -k --sequesterRsrc --keepParent "${ios_apps[0]}" dist/Swihomo-iOS-unsigned.zip
+          (cd "$(dirname "${ios_apps[0]}")" && zip -ry "$GITHUB_WORKSPACE/dist/Swihomo-iOS-unsigned.zip" "$(basename "${ios_apps[0]}")")
+          rm -rf "$ios_derived_data"
 
       - name: Build and package macOS app
         shell: bash
         env:
-          SWIHOMO_SKIP_MIHOMO_BUILD: 'true'
+          IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+          IDROID_IKERNEL: ${{ steps.xcode.outputs.ikernel }}
+          IDROID_RUNNER: ${{ steps.xcode.outputs.runner }}
         run: |
           set -euo pipefail
-          macos_derived_data="$RUNNER_TEMP/Swihomo-macOS-DerivedData"
+          macos_derived_data="$IDROID_ROOT/work/derived-macos"
           rm -rf "$macos_derived_data" dist/Swihomo-macOS-unsigned.zip
 
-          xcodebuild build \
-            -project Swihomo.xcodeproj \
-            -scheme Swihomo \
-            -configuration Release \
-            -destination 'generic/platform=macOS' \
-            -derivedDataPath "$macos_derived_data" \
-            -clonedSourcePackagesDirPath "$RUNNER_TEMP/Swihomo-SourcePackages" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=''
+          "$IDROID_RUNNER" \
+            --root "$IDROID_ROOT" \
+            --ikernel "$IDROID_IKERNEL" \
+            --timeout 1500 \
+            -- /bin/bash -c '
+              set -euo pipefail
+              cd /work/workspace
+              export SWIHOMO_SKIP_MIHOMO_BUILD=true
+              xcodebuild build \
+                -project Swihomo.xcodeproj \
+                -scheme Swihomo \
+                -configuration Release \
+                -destination "generic/platform=macOS" \
+                -derivedDataPath /work/derived-macos \
+                -clonedSourcePackagesDirPath /work/SourcePackages \
+                -disableAutomaticPackageResolution \
+                -skipPackageUpdates \
+                -skipMacroValidation \
+                -skipPackagePluginValidation \
+                CODE_SIGNING_ALLOWED=NO \
+                CODE_SIGNING_REQUIRED=NO \
+                CODE_SIGN_IDENTITY=""
+            '
 
           macos_apps=()
           while IFS= read -r app; do
@@ -194,7 +283,23 @@ jobs:
             exit 1
           }
 
-          ditto -c -k --sequesterRsrc --keepParent "${macos_apps[0]}" dist/Swihomo-macOS-unsigned.zip
+          (cd "$(dirname "${macos_apps[0]}")" && zip -ry "$GITHUB_WORKSPACE/dist/Swihomo-macOS-unsigned.zip" "$(basename "${macos_apps[0]}")")
+          rm -rf "$macos_derived_data"
+
+      - name: Prepare Swift package cache
+        if: steps.swift_package_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          IDROID_ROOT: ${{ steps.xcode.outputs.root }}
+        run: |
+          set -euo pipefail
+          src="$IDROID_ROOT/work/SourcePackages"
+          [[ -d "$src" ]] || {
+            printf 'Expected Swift package directory at %s.\n' "$src" >&2
+            exit 1
+          }
+          rm -rf "$RUNNER_TEMP/Swihomo-SourcePackages"
+          cp -a "$src" "$RUNNER_TEMP/Swihomo-SourcePackages"
 
       - name: Save Swift package cache
         if: steps.swift_package_cache.outputs.cache-hit != 'true'
@@ -212,3 +317,10 @@ jobs:
             dist/Swihomo-macOS-unsigned.zip
           if-no-files-found: error
           retention-days: 7
+
+      - name: Unmount guest workspace
+        if: always() && steps.xcode.outputs.cleanup != ''
+        shell: bash
+        env:
+          CLEANUP: ${{ steps.xcode.outputs.cleanup }}
+        run: bash "$CLEANUP"

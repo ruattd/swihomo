@@ -612,10 +612,13 @@ def processing_state(build):
 
 def preflight(api, environment):
     app = resolve_app(api, environment["BUNDLE_ID"])
-    resolve_internal_group(api, environment["TESTFLIGHT_INTERNAL_GROUP_ID"], app["id"])
+    app_id = string_value(app.get("id"))
+    if re.fullmatch(r"[A-Za-z0-9._-]+", app_id) is None:
+        raise Failure("resolved App Store Connect app ID is invalid")
+    resolve_internal_group(api, environment["TESTFLIGHT_INTERNAL_GROUP_ID"], app_id)
     builds = exact_builds(
         api,
-        app["id"],
+        app_id,
         environment["MARKETING_VERSION"],
         {
             "IOS": environment["IOS_BUILD_NUMBER"],
@@ -638,6 +641,7 @@ def preflight(api, environment):
     if not output_path:
         raise Failure("GITHUB_OUTPUT is required in preflight mode")
     with open(output_path, "a", encoding="utf-8") as output_file:
+        output_file.write(f"app_id={app_id}\n")
         output_file.write(f"ios_upload={str(upload['IOS']).lower()}\n")
         output_file.write(f"macos_upload={str(upload['MAC_OS']).lower()}\n")
 

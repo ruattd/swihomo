@@ -40,7 +40,7 @@ concurrency:
 jobs:
   allocate-build-number:
     name: Allocate App Store Connect build number
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     environment: app-store-connect
     timeout-minutes: 15
     permissions:
@@ -767,7 +767,7 @@ jobs:
   publish:
     name: Publish to App Store Connect
     needs: build
-    runs-on: macos-latest
+    runs-on: ubuntu-latest
     environment: app-store-connect
     timeout-minutes: 120
     permissions:
@@ -817,29 +817,72 @@ jobs:
           RELEASE_METADATA_PATH: ${{ github.workspace }}/dist/release-metadata.json
         run: python3 scripts/manage_testflight_builds.py preflight
 
+      - name: Install App Store Connect CLI
+        if: steps.preflight.outputs.ios_upload == 'true' || steps.preflight.outputs.macos_upload == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          asc_version='7.23.1'
+          asc_sha256='03681b951bb50fc094ce1c9d8a53286282e3b578dab50893bef2b1f70093d236'
+          asc_bin="$RUNNER_TEMP/asc"
+          curl -fsSL \
+            "https://github.com/rorkai/App-Store-Connect-CLI/releases/download/${asc_version}/asc_${asc_version}_linux_amd64" \
+            -o "$asc_bin"
+          printf '%s  %s\n' "$asc_sha256" "$asc_bin" | sha256sum --check -
+          chmod 0755 "$asc_bin"
+          "$asc_bin" version
+
       - name: Upload iOS IPA to TestFlight
         if: steps.preflight.outputs.ios_upload == 'true'
-        uses: Apple-Actions/upload-testflight-build@1fc69ca369a60b813eaaa2d936eda22794b52e17 # v5.4.0
-        with:
-          app-path: dist/Swihomo-iOS.ipa
-          app-type: ios
-          backend: appstore-api
-          wait-for-processing: 'true'
-          issuer-id: ${{ vars.ASC_UPLOAD_API_ISSUER_ID }}
-          api-key-id: ${{ vars.ASC_UPLOAD_API_KEY_ID }}
-          api-private-key: ${{ secrets.ASC_UPLOAD_API_PRIVATE_KEY }}
+        shell: bash
+        env:
+          ASC_BYPASS_KEYCHAIN: '1'
+          ASC_STRICT_AUTH: '1'
+          ASC_KEY_TYPE: team
+          ASC_ISSUER_ID: ${{ vars.ASC_UPLOAD_API_ISSUER_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_UPLOAD_API_KEY_ID }}
+          ASC_PRIVATE_KEY_PATH: ${{ steps.prepare-key.outputs.key-path }}
+          ASC_TIMEOUT: 30m
+          ASC_APP_ID: ${{ steps.preflight.outputs.app_id }}
+          MARKETING_VERSION: ${{ needs.build.outputs.marketing-version }}
+          IOS_BUILD_NUMBER: ${{ needs.build.outputs.ios-build-number }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/asc" builds upload \
+            --app "$ASC_APP_ID" \
+            --ipa dist/Swihomo-iOS.ipa \
+            --version "$MARKETING_VERSION" \
+            --build-number "$IOS_BUILD_NUMBER" \
+            --platform IOS \
+            --if-exists skip \
+            --wait \
+            --output json
 
       - name: Upload macOS PKG to TestFlight
         if: steps.preflight.outputs.macos_upload == 'true'
-        uses: Apple-Actions/upload-testflight-build@1fc69ca369a60b813eaaa2d936eda22794b52e17 # v5.4.0
-        with:
-          app-path: dist/Swihomo-macOS.pkg
-          app-type: macos
-          backend: altool
-          wait-for-processing: 'true'
-          issuer-id: ${{ vars.ASC_UPLOAD_API_ISSUER_ID }}
-          api-key-id: ${{ vars.ASC_UPLOAD_API_KEY_ID }}
-          api-private-key: ${{ secrets.ASC_UPLOAD_API_PRIVATE_KEY }}
+        shell: bash
+        env:
+          ASC_BYPASS_KEYCHAIN: '1'
+          ASC_STRICT_AUTH: '1'
+          ASC_KEY_TYPE: team
+          ASC_ISSUER_ID: ${{ vars.ASC_UPLOAD_API_ISSUER_ID }}
+          ASC_KEY_ID: ${{ vars.ASC_UPLOAD_API_KEY_ID }}
+          ASC_PRIVATE_KEY_PATH: ${{ steps.prepare-key.outputs.key-path }}
+          ASC_TIMEOUT: 30m
+          ASC_APP_ID: ${{ steps.preflight.outputs.app_id }}
+          MARKETING_VERSION: ${{ needs.build.outputs.marketing-version }}
+          MACOS_BUILD_NUMBER: ${{ needs.build.outputs.macos-build-number }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/asc" builds upload \
+            --app "$ASC_APP_ID" \
+            --pkg dist/Swihomo-macOS.pkg \
+            --version "$MARKETING_VERSION" \
+            --build-number "$MACOS_BUILD_NUMBER" \
+            --platform MAC_OS \
+            --if-exists skip \
+            --wait \
+            --output json
 
       - name: Assign exact builds to internal TestFlight group
         shell: bash
@@ -858,4 +901,4 @@ jobs:
       - name: Remove App Store Connect private key
         if: ${{ always() }}
         shell: bash
-        run: rm -f -- "$RUNNER_TEMP/AppStoreConnectKey.p8"
+        run: rm -f -- "$RUNNER_TEMP/AppStoreConnectKey.p8" "$RUNNER_TEMP/asc"
