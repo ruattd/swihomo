@@ -3,6 +3,11 @@ import NetworkExtension
 import Observation
 import Yams
 
+struct ProcessDetectionNotice: Identifiable, Equatable {
+    let id = UUID()
+    let profileName: String
+}
+
 /// Fine-grained observable state for a single proxy node card so updating one
 /// node's delay or testing flag never invalidates sibling cards or the group list.
 @Observable
@@ -34,6 +39,7 @@ final class AppModel {
     private(set) var closingConnectionIDs: Set<String> = []
     private(set) var isClosingAllConnections = false
     private(set) var isLoading = false
+    private(set) var processDetectionNotice: ProcessDetectionNotice?
     var errorMessage: String?
 
     @ObservationIgnored let menuBarStatus = MenuBarStatus()
@@ -391,6 +397,11 @@ final class AppModel {
         }
         await perform(module: "Profiles", "Deleted profile \(profile.name).") { [self] in
             snapshot = try await profiles.deleteProfile(profile.id)
+            var warned = SettingsStore.shared.settings.processDetectionWarnedProfileIDs
+            if let index = warned.firstIndex(of: profile.id) {
+                warned.remove(at: index)
+                SettingsStore.shared.settings.processDetectionWarnedProfileIDs = warned
+            }
         }
     }
 
@@ -428,7 +439,7 @@ final class AppModel {
         await perform(module: "Tunnel", "Requested Packet Tunnel start for \(profile.name).") { [self] in
             snapshot = try await profiles.activateProfile(profile.id)
             let runtime = try await profiles.runtimeConfiguration(for: profile.id)
-            let (profileContents, rulesetWarnings) = try ProfileOverrideComposer.profileContents(
+            let (profileContents, rulesetWarnings, usesProcessDetection) = try ProfileOverrideComposer.profileContents(
                 baseContents: runtime.contents,
                 globalOverrides: runtime.profile.customOverridesEnabled ? runtime.overrides.customYAML : "",
                 profileOverrides: runtime.profile.customOverrideYAML,
@@ -438,6 +449,13 @@ final class AppModel {
             for warning in rulesetWarnings {
                 record(.warning, module: "Configuration", warning)
             }
+            if usesProcessDetection {
+                record(
+                    .warning,
+                    module: "Configuration",
+                    "Profile \"\(profile.name)\" enables process detection, which has been overridden to off because it is unavailable due to Apple's system restrictions."
+                )
+            }
             let configuration = try MihomoConfigurationBuilder.makeRuntimeConfiguration(
                 profileContents: profileContents
             )
@@ -446,6 +464,13 @@ final class AppModel {
                 configuration: configuration,
                 dnsEnabled: runtime.overrides.dnsEnabled
             )
+            if usesProcessDetection,
+               !SettingsStore.shared.settings.processDetectionWarnedProfileIDs.contains(profile.id) {
+                var warned = SettingsStore.shared.settings.processDetectionWarnedProfileIDs
+                warned.append(profile.id)
+                SettingsStore.shared.settings.processDetectionWarnedProfileIDs = warned
+                processDetectionNotice = ProcessDetectionNotice(profileName: profile.name)
+            }
         }
     }
 
@@ -470,6 +495,10 @@ final class AppModel {
         errorDismissalTask?.cancel()
         errorDismissalTask = nil
         errorMessage = nil
+    }
+
+    func dismissProcessDetectionNotice() {
+        processDetectionNotice = nil
     }
 
     func saveOverrides(_ overrides: ProxyOverrides) async -> Bool {
@@ -831,8 +860,8 @@ final class AppModel {
         let sorted = connectionActivities.sorted { left, right in
             let comparison: ComparisonResult
             switch criterion {
-            case .process:
-                comparison = left.connection.processName.localizedCaseInsensitiveCompare(right.connection.processName)
+            case .destination:
+                comparison = left.connection.destination.localizedCaseInsensitiveCompare(right.connection.destination)
             case .speed:
                 // Sort by speed TIER, not the raw value: live speeds change every poll,
                 // and re-sorting on every fluctuation makes the whole list reorder each
@@ -1191,7 +1220,6 @@ final class AppModel {
                 unifiedDelay: true,
                 sniffing: true,
                 tcpConcurrent: true,
-                findProcessMode: "strict",
                 interfaceName: "en0",
                 tun: MihomoRuntimeTunConfig(
                     enable: true,
@@ -1707,16 +1735,19 @@ private enum ProfileOverrideComposer {
         profileOverrides: String,
         standardOverrides: String,
         replacingGeoDatabasesWithRulesets: Bool = false
-    ) throws -> (contents: String, warnings: [String]) {
+    ) throws -> (contents: String, warnings: [String], usesProcessDetection: Bool) {
         var profile = try mapping(from: baseContents, description: "profile configuration")
         try merge(contents: globalOverrides, into: &profile, description: "global custom overrides")
         try merge(contents: profileOverrides, into: &profile, description: "profile custom overrides")
+        let usesProcessDetection = ProcessDetectionInspector.isEnabled(in: profile)
         try merge(contents: standardOverrides, into: &profile, description: "standard overrides")
+        // Assign a Swift String directly so Yams.dump never emits YAML 1.1 boolean false.
+        profile["find-process-mode"] = "off"
         var warnings: [String] = []
         if replacingGeoDatabasesWithRulesets {
             warnings = GeoDatabaseRulesetReplacer.apply(to: &profile)
         }
-        return (try dump(object: profile), warnings)
+        return (try dump(object: profile), warnings, usesProcessDetection)
     }
 
     private static func merge(contents: String, into base: inout [String: Any], description: String) throws {
@@ -1774,6 +1805,93 @@ private enum ProfileOverrideComposer {
     private static func unescapedKey(_ key: String) -> String {
         guard key.count > 2, key.hasPrefix("<"), key.hasSuffix(">") else { return key }
         return String(key.dropFirst().dropLast())
+    }
+}
+
+private enum ProcessDetectionInspector {
+    private static let processRuleTypes: Set<String> = [
+        "PROCESS-NAME",
+        "PROCESS-PATH",
+        "PROCESS-NAME-REGEX",
+        "PROCESS-PATH-REGEX",
+        "PROCESS-NAME-WILDCARD",
+        "PROCESS-PATH-WILDCARD"
+    ]
+
+    static func isEnabled(in profile: [String: Any]) -> Bool {
+        if let rawMode = profile["find-process-mode"] {
+            if let mode = rawMode as? String {
+                switch mode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "off":
+                    return false
+                case "always", "strict":
+                    return true
+                default:
+                    break
+                }
+            } else if let flag = rawMode as? Bool, !flag {
+                // Yams parses unquoted YAML 1.1 `off` as Bool(false).
+                return false
+            }
+        }
+
+        if let rules = profile["rules"] as? [Any], containsProcessRule(in: rules) {
+            return true
+        }
+        if let subRules = profile["sub-rules"] as? [String: Any] {
+            for value in subRules.values {
+                if let rules = value as? [Any], containsProcessRule(in: rules) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func containsProcessRule(in rules: [Any]) -> Bool {
+        rules.contains { entry in
+            guard let line = entry as? String else { return false }
+            return isProcessRule(line)
+        }
+    }
+
+    private static func isProcessRule(_ line: String) -> Bool {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard let firstComma = trimmed.firstIndex(of: ",") else { return false }
+        let type = trimmed[..<firstComma].trimmingCharacters(in: .whitespaces).uppercased()
+        if processRuleTypes.contains(type) {
+            return true
+        }
+        guard ["AND", "OR", "NOT"].contains(type) else { return false }
+        let segments = splitTopLevel(String(trimmed[trimmed.index(after: firstComma)...]))
+        guard var group = segments.first, group.hasPrefix("("), group.hasSuffix(")") else {
+            return false
+        }
+        group = String(group.dropFirst().dropLast())
+        return splitTopLevel(group).contains { member in
+            var rule = member.trimmingCharacters(in: .whitespaces)
+            if rule.hasPrefix("("), rule.hasSuffix(")") {
+                rule = String(rule.dropFirst().dropLast())
+            }
+            return isProcessRule(rule)
+        }
+    }
+
+    private static func splitTopLevel(_ text: String) -> [String] {
+        var segments: [String] = []
+        var current = ""
+        var depth = 0
+        for character in text {
+            if character == "(" { depth += 1 } else if character == ")" { depth -= 1 }
+            if character == ",", depth == 0 {
+                segments.append(current)
+                current = ""
+            } else {
+                current.append(character)
+            }
+        }
+        segments.append(current)
+        return segments.map { $0.trimmingCharacters(in: .whitespaces) }
     }
 }
 

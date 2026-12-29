@@ -25,6 +25,7 @@
 "common.back" = "Back";
 "common.close" = "Close";
 "common.done" = "Done";
+"common.ok" = "OK";
 "common.cancel" = "Cancel";
 "common.save" = "Save";
 "common.refresh" = "Refresh";
@@ -237,7 +238,6 @@
 "coreDiag.unifiedDelay" = "Unified Delay";
 "coreDiag.sniffing" = "Sniffing";
 "coreDiag.tcpConcurrent" = "TCP Concurrent";
-"coreDiag.findProcessMode" = "Find Process";
 "coreDiag.defaultInterface" = "Default Interface";
 "coreDiag.tunStack" = "TUN Stack";
 "coreDiag.tunDevice" = "TUN Device";
@@ -310,13 +310,13 @@
 "connections.empty.description" = "New traffic will appear here automatically.";
 "connections.connectToView" = "Connect to View Connections";
 "connections.connectToView.description" = "Connect a profile to inspect live connections.";
-"connections.search" = "Search process or destination";
+"connections.search" = "Search destination or rule";
 "connections.noMatch" = "No Matching Connections";
-"connections.noMatch.description" = "Try a process name, domain, or IP address.";
+"connections.noMatch.description" = "Try a domain, IP address, or rule.";
 "connection.closeAll" = "Close All";
 "connection.closeAll.confirmationTitle" = "Close All Connections?";
 "connection.closeAll.confirmationMessage" = "This immediately closes every connection managed by mihomo.";
-"connections.sort.process" = "Process";
+"connections.sort.destination" = "Destination";
 "connections.sort.liveSpeed" = "Live Speed";
 "connections.sort.rule" = "Rule";
 
@@ -326,7 +326,9 @@
 "connection.destination" = "Destination";
 "connection.host" = "Host";
 "connection.remoteDestination" = "Remote Destination";
-"connection.processPath" = "Process Path";
+
+"processDetection.unavailable.title" = "Process Detection Unavailable";
+"processDetection.unavailable.message" = "\"%@\" enables process detection, which is currently unavailable due to Apple's system restrictions. Swihomo has disabled process detection for this connection, and process-based rules will not match.";
 
 "traffic.download" = "Download";
 "traffic.upload" = "Upload";

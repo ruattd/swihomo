@@ -179,7 +179,6 @@ enum ScreenshotDemoFixtures {
         let connectionActivities = [
             connectionActivity(
                 id: "demo-connection-001",
-                process: "Demo Browser",
                 network: "tcp",
                 type: "HTTP",
                 host: "api.example.test",
@@ -199,7 +198,6 @@ enum ScreenshotDemoFixtures {
             ),
             connectionActivity(
                 id: "demo-connection-002",
-                process: "Music Player",
                 network: "tcp",
                 type: "TLS",
                 host: "stream.example.test",
@@ -219,7 +217,6 @@ enum ScreenshotDemoFixtures {
             ),
             connectionActivity(
                 id: "demo-connection-003",
-                process: "Photo Library",
                 network: "udp",
                 type: "QUIC",
                 host: "sync.example.test",
@@ -239,7 +236,6 @@ enum ScreenshotDemoFixtures {
             ),
             connectionActivity(
                 id: "demo-connection-004",
-                process: "Notes Sync",
                 network: "tcp",
                 type: "HTTP",
                 host: "notes.example.test",
@@ -259,7 +255,6 @@ enum ScreenshotDemoFixtures {
             ),
             connectionActivity(
                 id: "demo-connection-005",
-                process: "Software Update",
                 network: "tcp",
                 type: "TLS",
                 host: "updates.example.test",
@@ -427,7 +422,6 @@ enum ScreenshotDemoFixtures {
 
     private static func connectionActivity(
         id: String,
-        process: String,
         network: String,
         type: String,
         host: String,
@@ -453,8 +447,6 @@ enum ScreenshotDemoFixtures {
             destinationIP: destinationIP,
             destinationPort: destinationPort,
             host: host,
-            process: process,
-            processPath: "/Applications/Swihomo Demo.app/Contents/MacOS/Swihomo Demo",
             remoteDestination: remoteDestination
         )
         let connection = MihomoConnection(
@@ -485,8 +477,6 @@ extension MihomoConnectionMetadata {
         destinationIP: String,
         destinationPort: String,
         host: String,
-        process: String,
-        processPath: String,
         remoteDestination: String
     ) {
         self.network = network
@@ -496,8 +486,6 @@ extension MihomoConnectionMetadata {
         self.destinationIP = destinationIP
         self.destinationPort = destinationPort
         self.host = host
-        self.process = process
-        self.processPath = processPath
         self.remoteDestination = remoteDestination
     }
 }

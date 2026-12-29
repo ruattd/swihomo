@@ -427,7 +427,7 @@ enum ProxyNodeSortCriterion: String, CaseIterable, Identifiable {
 }
 
 enum ConnectionSortCriterion: String, CaseIterable, Identifiable {
-    case process
+    case destination
     case speed
     case rule
 
@@ -435,7 +435,7 @@ enum ConnectionSortCriterion: String, CaseIterable, Identifiable {
 
     var displayName: String {
         switch self {
-        case .process: "Process"
+        case .destination: "Destination"
         case .speed: "Live Speed"
         case .rule: "Rule"
         }
@@ -443,7 +443,7 @@ enum ConnectionSortCriterion: String, CaseIterable, Identifiable {
 
     var localizationKey: String {
         switch self {
-        case .process: "connections.sort.process"
+        case .destination: "connections.sort.destination"
         case .speed: "connections.sort.liveSpeed"
         case .rule: "connections.sort.rule"
         }
@@ -534,14 +534,20 @@ struct MihomoConnection: Decodable, Identifiable, Hashable {
         rulePayload = try container.decodeIfPresent(String.self, forKey: .rulePayload) ?? ""
     }
 
-    var processName: String {
-        metadata.process.isEmpty ? "Unknown Process" : metadata.process
-    }
-
     var destination: String {
         if !metadata.host.isEmpty { return metadata.host }
         if !metadata.remoteDestination.isEmpty { return metadata.remoteDestination }
         return metadata.destinationIP
+    }
+
+    var destinationWithPort: String {
+        let base = destination
+        guard !base.isEmpty else { return "" }
+        guard !metadata.destinationPort.isEmpty else { return base }
+        if base.contains(":"), !base.hasPrefix("[") {
+            return "[\(base)]:\(metadata.destinationPort)"
+        }
+        return "\(base):\(metadata.destinationPort)"
     }
 
     var ruleDescription: String {
@@ -575,8 +581,6 @@ struct MihomoConnectionMetadata: Decodable, Hashable {
     let destinationIP: String
     let destinationPort: String
     let host: String
-    let process: String
-    let processPath: String
     let remoteDestination: String
 
     private enum CodingKeys: String, CodingKey {
@@ -587,8 +591,6 @@ struct MihomoConnectionMetadata: Decodable, Hashable {
         case destinationIP
         case destinationPort
         case host
-        case process
-        case processPath
         case remoteDestination
     }
 
@@ -601,8 +603,6 @@ struct MihomoConnectionMetadata: Decodable, Hashable {
         destinationIP = try container.decodeIfPresent(String.self, forKey: .destinationIP) ?? ""
         destinationPort = try Self.stringValue(forKey: .destinationPort, in: container)
         host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
-        process = try container.decodeIfPresent(String.self, forKey: .process) ?? ""
-        processPath = try container.decodeIfPresent(String.self, forKey: .processPath) ?? ""
         remoteDestination = try container.decodeIfPresent(String.self, forKey: .remoteDestination) ?? ""
     }
 
@@ -1286,7 +1286,6 @@ struct MihomoRuntimeConfig: Decodable, Equatable, Sendable {
     let unifiedDelay: Bool?
     let sniffing: Bool?
     let tcpConcurrent: Bool?
-    let findProcessMode: String?
     let interfaceName: String?
     let tun: MihomoRuntimeTunConfig?
 
@@ -1302,7 +1301,6 @@ struct MihomoRuntimeConfig: Decodable, Equatable, Sendable {
         case unifiedDelay = "unified-delay"
         case sniffing
         case tcpConcurrent = "tcp-concurrent"
-        case findProcessMode = "find-process-mode"
         case interfaceName = "interface-name"
         case tun
     }
@@ -1319,7 +1317,6 @@ struct MihomoRuntimeConfig: Decodable, Equatable, Sendable {
         unifiedDelay: Bool? = nil,
         sniffing: Bool? = nil,
         tcpConcurrent: Bool? = nil,
-        findProcessMode: String? = nil,
         interfaceName: String? = nil,
         tun: MihomoRuntimeTunConfig? = nil
     ) {
@@ -1334,7 +1331,6 @@ struct MihomoRuntimeConfig: Decodable, Equatable, Sendable {
         self.unifiedDelay = unifiedDelay
         self.sniffing = sniffing
         self.tcpConcurrent = tcpConcurrent
-        self.findProcessMode = findProcessMode
         self.interfaceName = interfaceName
         self.tun = tun
     }

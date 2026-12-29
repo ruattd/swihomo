@@ -188,8 +188,6 @@ struct CoreDiagnosticsView: View {
                 DiagnosticKeyValueRow(title: "coreDiag.sniffing", value: boolLabel(cfg.sniffing))
                 SurfaceDivider()
                 DiagnosticKeyValueRow(title: "coreDiag.tcpConcurrent", value: boolLabel(cfg.tcpConcurrent))
-                SurfaceDivider()
-                DiagnosticKeyValueRow(title: "coreDiag.findProcessMode", value: cfg.findProcessMode ?? "—", monospaced: true)
                 if let iface = cfg.interfaceName, !iface.isEmpty {
                     SurfaceDivider()
                     DiagnosticKeyValueRow(title: "coreDiag.defaultInterface", value: iface, monospaced: true)

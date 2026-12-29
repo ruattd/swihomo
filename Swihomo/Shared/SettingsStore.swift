@@ -10,7 +10,7 @@ struct Settings: Codable, Equatable, @unchecked Sendable {
     var showsMenuBar: Bool = true
     var hidesDockIcon: Bool = false
     var menuBarDisplay: MenuBarDisplay = .iconAndSpeed
-    var connectionSortCriterion: ConnectionSortCriterion = .process
+    var connectionSortCriterion: ConnectionSortCriterion = .destination
     var connectionSortDirection: ProxySortDirection = .ascending
     var subscriptionInfoDisplay: SubscriptionInfoDisplay = .used
     var automaticallyReclaimsMemory: Bool = false
@@ -48,6 +48,8 @@ struct Settings: Codable, Equatable, @unchecked Sendable {
     var iCloudSyncOverrides: Bool = false
     /// Geo-data timestamps keyed by ExternalResource.id (a string, not a UUID).
     var geoDataLastUpdated: [String: Date] = [:]
+    /// Local-only record of profiles that already showed the one-time process detection notice.
+    var processDetectionWarnedProfileIDs: [UUID] = []
 
     init() {}
 
@@ -89,6 +91,7 @@ struct Settings: Codable, Equatable, @unchecked Sendable {
         case iCloudSyncProfiles
         case iCloudSyncOverrides
         case geoDataLastUpdated
+        case processDetectionWarnedProfileIDs
     }
 
     /// Keys removed from `CodingKeys` whose values still migrate forward.
@@ -103,7 +106,12 @@ struct Settings: Codable, Equatable, @unchecked Sendable {
         showsMenuBar = try container.decodeIfPresent(Bool.self, forKey: .showsMenuBar) ?? true
         hidesDockIcon = try container.decodeIfPresent(Bool.self, forKey: .hidesDockIcon) ?? false
         menuBarDisplay = try container.decodeIfPresent(MenuBarDisplay.self, forKey: .menuBarDisplay) ?? .iconAndSpeed
-        connectionSortCriterion = try container.decodeIfPresent(ConnectionSortCriterion.self, forKey: .connectionSortCriterion) ?? .process
+        if let rawCriterion = try container.decodeIfPresent(String.self, forKey: .connectionSortCriterion),
+           let criterion = ConnectionSortCriterion(rawValue: rawCriterion) {
+            connectionSortCriterion = criterion
+        } else {
+            connectionSortCriterion = .destination
+        }
         connectionSortDirection = try container.decodeIfPresent(ProxySortDirection.self, forKey: .connectionSortDirection) ?? .ascending
         subscriptionInfoDisplay = try container.decodeIfPresent(SubscriptionInfoDisplay.self, forKey: .subscriptionInfoDisplay) ?? .used
         automaticallyReclaimsMemory = try container.decodeIfPresent(Bool.self, forKey: .automaticallyReclaimsMemory) ?? false
@@ -144,6 +152,7 @@ struct Settings: Codable, Equatable, @unchecked Sendable {
         iCloudSyncProfiles = try container.decodeIfPresent(Bool.self, forKey: .iCloudSyncProfiles) ?? false
         iCloudSyncOverrides = try container.decodeIfPresent(Bool.self, forKey: .iCloudSyncOverrides) ?? false
         geoDataLastUpdated = try container.decodeIfPresent([String: Date].self, forKey: .geoDataLastUpdated) ?? [:]
+        processDetectionWarnedProfileIDs = try container.decodeIfPresent([UUID].self, forKey: .processDetectionWarnedProfileIDs) ?? []
     }
 }
 
@@ -610,6 +619,7 @@ final class SettingsStore: Observable {
         update(\.iCloudSyncProfiles)
         update(\.iCloudSyncOverrides)
         update(\.geoDataLastUpdated)
+        update(\.processDetectionWarnedProfileIDs)
     }
 
     private static var storageDirectoryURL: URL {

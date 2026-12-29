@@ -25,6 +25,7 @@
 "common.back" = "返回";
 "common.close" = "关闭";
 "common.done" = "完成";
+"common.ok" = "好";
 "common.cancel" = "取消";
 "common.save" = "保存";
 "common.refresh" = "刷新";
@@ -237,7 +238,6 @@
 "coreDiag.unifiedDelay" = "统一延迟";
 "coreDiag.sniffing" = "流量嗅探";
 "coreDiag.tcpConcurrent" = "TCP 并发";
-"coreDiag.findProcessMode" = "进程查找";
 "coreDiag.defaultInterface" = "默认接口";
 "coreDiag.tunStack" = "TUN 协议栈";
 "coreDiag.tunDevice" = "TUN 设备";
@@ -310,13 +310,13 @@
 "connections.empty.description" = "新流量会自动显示在这里";
 "connections.connectToView" = "连接后查看连接";
 "connections.connectToView.description" = "连接配置文件以查看实时连接";
-"connections.search" = "搜索进程或目标地址";
+"connections.search" = "搜索目标地址或规则";
 "connections.noMatch" = "没有匹配的连接";
-"connections.noMatch.description" = "尝试输入进程名, 域名或 IP 地址";
+"connections.noMatch.description" = "尝试输入域名、IP 地址或规则";
 "connection.closeAll" = "全部关闭";
 "connection.closeAll.confirmationTitle" = "关闭全部连接？";
 "connection.closeAll.confirmationMessage" = "这会立即关闭 mihomo 管理的所有连接";
-"connections.sort.process" = "进程";
+"connections.sort.destination" = "目标地址";
 "connections.sort.liveSpeed" = "实时速度";
 "connections.sort.rule" = "规则";
 
@@ -326,7 +326,9 @@
 "connection.destination" = "目标地址";
 "connection.host" = "主机";
 "connection.remoteDestination" = "远程目标";
-"connection.processPath" = "进程路径";
+
+"processDetection.unavailable.title" = "进程探测暂不可用";
+"processDetection.unavailable.message" = "配置文件“%@”启用了进程探测，但由于 Apple 的系统限制，进程探测功能暂不可用。Swihomo 已在本次连接中自动禁用该功能，基于进程的规则将不会生效。";
 
 "traffic.download" = "下载";
 "traffic.upload" = "上传";

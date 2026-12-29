@@ -51,6 +51,7 @@ struct ContentView: View {
             .overlay(alignment: .bottom) {
                 ErrorBannerOverlay()
             }
+            .background(ProcessDetectionNoticeHost())
             #if os(macOS)
             .onAppear {
                 DockIconVisibility.update(showsMenuBar: showsMenuBar, hidesDockIcon: hidesDockIcon)
@@ -246,6 +247,30 @@ private struct ErrorBannerOverlay: View {
             }
         }
         .animation(reduceMotion ? nil : .snappy, value: model.errorMessage)
+    }
+}
+
+/// Isolated alert host so presenting the one-time process detection notice
+/// never invalidates `ContentView.body`.
+private struct ProcessDetectionNoticeHost: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Color.clear
+            .alert(
+                Text("processDetection.unavailable.title"),
+                isPresented: Binding(
+                    get: { model.processDetectionNotice != nil },
+                    set: { if !$0 { model.dismissProcessDetectionNotice() } }
+                ),
+                presenting: model.processDetectionNotice
+            ) { _ in
+                Button("common.ok", role: .cancel) {
+                    model.dismissProcessDetectionNotice()
+                }
+            } message: { notice in
+                Text(String(format: String(localized: "processDetection.unavailable.message"), notice.profileName))
+            }
     }
 }
 

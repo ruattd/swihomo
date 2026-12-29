@@ -1,7 +1,4 @@
 import SwiftUI
-#if os(macOS)
-import AppKit
-#endif
 
 // Shell only: monitoring lifecycle, selection, and the destination. The list lives in
 // ConnectionListView so unrelated AppModel updates never touch it.
@@ -307,8 +304,8 @@ private struct ConnectionListView: View, Equatable {
         guard !query.isEmpty else { return displayedActivities }
         return displayedActivities.filter { activity in
             let metadata = activity.connection.metadata
-            if activity.connection.processName.localizedCaseInsensitiveContains(query) { return true }
             if activity.connection.destination.localizedCaseInsensitiveContains(query) { return true }
+            if activity.connection.destinationWithPort.localizedCaseInsensitiveContains(query) { return true }
             if metadata.destinationIP.localizedCaseInsensitiveContains(query) { return true }
             if metadata.remoteDestination.localizedCaseInsensitiveContains(query) { return true }
             if !metadata.destinationIP.isEmpty,
@@ -316,6 +313,7 @@ private struct ConnectionListView: View, Equatable {
                "\(metadata.destinationIP):\(metadata.destinationPort)".localizedCaseInsensitiveContains(query) {
                 return true
             }
+            if activity.connection.routingDescription.localizedCaseInsensitiveContains(query) { return true }
             return false
         }
     }
@@ -358,8 +356,8 @@ private struct ConnectionActivityCard: View, Equatable {
                 HStack(alignment: .center, spacing: 10) {
                     ConnectionRow(
                         metadata: activity.connection.metadata,
-                        processName: activity.connection.processName,
-                        destination: activity.connection.destination
+                        destination: activity.connection.destination,
+                        destinationWithPort: activity.connection.destinationWithPort
                     )
                     .equatable()
 
@@ -400,7 +398,7 @@ private struct ConnectionActivityCard: View, Equatable {
             // Plain buttons only hit-test covered pixels without an explicit shape.
             .contentShape(RoundedRectangle(cornerRadius: CGFloat(Self.cardCornerRadius), style: .continuous))
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("\(activity.connection.processName), \(byteRate(activity.totalSpeed)), \(activity.connection.routingDescription)")
+            .accessibilityLabel("\(activity.connection.destinationWithPort.isEmpty ? activity.connection.destination : activity.connection.destinationWithPort), \(byteRate(activity.totalSpeed)), \(activity.connection.routingDescription)")
             .accessibilityHint("accessibility.connectionDetails")
         }
         .buttonStyle(InteractivePressButtonStyle(pressedScale: 0.99))
@@ -483,37 +481,52 @@ private struct ConnectionsSummaryHeader: View, Equatable {
 // Static per-connection header, keyed on exactly the fields it displays.
 private struct ConnectionRow: View, Equatable {
     let metadata: MihomoConnectionMetadata
-    let processName: String
     let destination: String
+    let destinationWithPort: String
+
+    private var secondaryDetail: String {
+        var parts: [String] = []
+        if !metadata.type.isEmpty,
+           metadata.type.caseInsensitiveCompare(metadata.network) != .orderedSame {
+            parts.append(metadata.type)
+        }
+        if !metadata.destinationIP.isEmpty,
+           metadata.destinationIP != destination {
+            parts.append(metadata.destinationIP)
+        }
+        return parts.joined(separator: " · ")
+    }
 
     var body: some View {
+        let secondary = secondaryDetail
         HStack(alignment: .center, spacing: 12) {
-            #if os(macOS)
-            ConnectionProcessIcon(metadata: metadata, size: 36)
-            #endif
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text(processName)
-                    .font(.subheadline.weight(.semibold))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: destinationWithPort.isEmpty ? String(localized: "common.notReported") : destinationWithPort)
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                HStack(spacing: 6) {
-                    Text(destination)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if !metadata.network.isEmpty {
-                        Text(verbatim: metadata.network.uppercased())
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 1.5)
-                            .background(
-                                Color.primary.opacity(0.06),
-                                in: RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            )
-                            .fixedSize()
+                    .truncationMode(.middle)
+                if !metadata.network.isEmpty || !secondary.isEmpty {
+                    HStack(spacing: 6) {
+                        if !metadata.network.isEmpty {
+                            Text(verbatim: metadata.network.uppercased())
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(
+                                    Color.primary.opacity(0.06),
+                                    in: RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                )
+                                .fixedSize()
+                        }
+                        if !secondary.isEmpty {
+                            Text(verbatim: secondary)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                     }
                 }
             }
@@ -590,18 +603,33 @@ struct ConnectionDetailView: View {
             .uppercased()
     }
 
+    private var detailSubtitle: String? {
+        if !metadata.destinationIP.isEmpty && metadata.destinationIP != connection.destination {
+            return metadata.destinationIP
+        }
+        if !connection.routingDescription.isEmpty {
+            return connection.routingDescription
+        }
+        return nil
+    }
+
     var body: some View {
         PageScrollContainer {
             HStack(spacing: 14) {
-                ConnectionProcessIcon(metadata: metadata, size: 48)
+                IconBadge(systemName: "network", tint: .cyan, size: 44, iconSize: 20, cornerRadius: 12)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(connection.processName)
-                        .font(.title3.weight(.semibold))
+                    Text(verbatim: connection.destinationWithPort.isEmpty ? String(localized: "common.notReported") : connection.destinationWithPort)
+                        .font(.title3.monospacedDigit().weight(.semibold))
                         .lineLimit(1)
-                    Text(connection.destination)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                    if let subtitle = detailSubtitle {
+                        Text(verbatim: subtitle)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
                 Spacer(minLength: 8)
                 if !protocolDescription.isEmpty {
@@ -645,10 +673,6 @@ struct ConnectionDetailView: View {
                 if !metadata.remoteDestination.isEmpty {
                     SurfaceDivider()
                     DetailValueRow(label: "connection.remoteDestination", value: metadata.remoteDestination)
-                }
-                if !metadata.processPath.isEmpty {
-                    SurfaceDivider()
-                    DetailValueRow(label: "connection.processPath", value: metadata.processPath)
                 }
             }
         }
@@ -780,154 +804,3 @@ private struct DetailValueRow: View {
         .surfaceRow()
     }
 }
-
-private struct ConnectionProcessIcon: View {
-    let metadata: MihomoConnectionMetadata
-    var size: CGFloat = 36
-    #if os(macOS)
-    @State private var loadedIcon: NSImage?
-
-    private var cacheKey: String {
-        metadata.processPath.isEmpty ? metadata.process : metadata.processPath
-    }
-    #endif
-
-    var body: some View {
-#if os(macOS)
-        Group {
-            if let icon = loadedIcon ?? ProcessIconCache.shared.cachedIcon(forKey: cacheKey) {
-                Image(nsImage: icon)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: size, height: size)
-                    .clipShape(RoundedRectangle(cornerRadius: max(8, size * 0.24), style: .continuous))
-            } else {
-                fallbackIcon
-            }
-        }
-        .task(id: cacheKey) {
-            guard !cacheKey.isEmpty else {
-                loadedIcon = nil
-                return
-            }
-            if let cached = ProcessIconCache.shared.cachedIcon(forKey: cacheKey) {
-                loadedIcon = cached
-                return
-            }
-            if ProcessIconCache.shared.isKnownMiss(forKey: cacheKey) {
-                loadedIcon = nil
-                return
-            }
-            loadedIcon = await ProcessIconCache.shared.resolveIcon(for: metadata)
-        }
-#else
-        fallbackIcon
-#endif
-    }
-
-    private var fallbackIcon: some View {
-        #if os(macOS)
-        Image(systemName: "app")
-            .font(.system(size: size * 0.46, weight: .medium))
-            .foregroundStyle(.secondary)
-            .frame(width: size, height: size)
-            .background(
-                Color.primary.opacity(0.07),
-                in: RoundedRectangle(cornerRadius: max(8, size * 0.24), style: .continuous)
-            )
-            .accessibilityHidden(true)
-        #else
-        IconBadge(
-            systemName: "network",
-            tint: .cyan,
-            size: size,
-            iconSize: size * 0.46,
-            cornerRadius: Double(max(10, size * 0.26))
-        )
-        #endif
-    }
-}
-
-#if os(macOS)
-// Resolves NSWorkspace process icons off the SwiftUI body pass and caches small
-// 72x72px thumbnails (36pt @2x) so rows never block on disk-loading full .icns files.
-private final class ProcessIconCache: @unchecked Sendable {
-    static let shared = ProcessIconCache()
-
-    private let lock = NSLock()
-    private let icons = NSCache<NSString, NSImage>()
-    private var misses = Set<String>()
-    private var inFlight = Set<String>()
-
-    func cachedIcon(forKey key: String) -> NSImage? {
-        guard !key.isEmpty else { return nil }
-        return icons.object(forKey: key as NSString)
-    }
-
-    func isKnownMiss(forKey key: String) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return misses.contains(key)
-    }
-
-    func resolveIcon(for metadata: MihomoConnectionMetadata) async -> NSImage? {
-        let key = metadata.processPath.isEmpty ? metadata.process : metadata.processPath
-        guard !key.isEmpty else { return nil }
-        if let cached = cachedIcon(forKey: key) { return cached }
-        if isKnownMiss(forKey: key) { return nil }
-
-        let shouldLookup: Bool = {
-            lock.lock()
-            defer { lock.unlock() }
-            if inFlight.contains(key) { return false }
-            inFlight.insert(key)
-            return true
-        }()
-        guard shouldLookup else { return nil }
-
-        let icon = await Task.detached(priority: .utility) { () -> NSImage? in
-            Self.lookupThumbnail(metadata)
-        }.value
-
-        finishLookup(key: key, icon: icon)
-        return icon
-    }
-
-    private func finishLookup(key: String, icon: NSImage?) {
-        lock.lock()
-        defer { lock.unlock() }
-        inFlight.remove(key)
-        if let icon {
-            icons.setObject(icon, forKey: key as NSString)
-        } else {
-            if misses.count > 512 {
-                misses.removeAll(keepingCapacity: true)
-            }
-            misses.insert(key)
-        }
-    }
-
-    private static func lookupThumbnail(_ metadata: MihomoConnectionMetadata) -> NSImage? {
-        guard let rawIcon = NSWorkspace.shared.runningApplications.first(where: { application in
-            let matchesPath = !metadata.processPath.isEmpty && application.executableURL?.path == metadata.processPath
-            let matchesBundleID = !metadata.process.isEmpty && application.bundleIdentifier == metadata.process
-            let matchesName = !metadata.process.isEmpty && application.localizedName?.localizedCaseInsensitiveCompare(metadata.process) == .orderedSame
-            return matchesPath || matchesBundleID || matchesName
-        })?.icon else {
-            return nil
-        }
-
-        let targetSize = NSSize(width: 72, height: 72)
-        let thumbnail = NSImage(size: targetSize)
-        thumbnail.lockFocus()
-        rawIcon.draw(
-            in: NSRect(origin: .zero, size: targetSize),
-            from: .zero,
-            operation: .sourceOver,
-            fraction: 1.0
-        )
-        thumbnail.unlockFocus()
-        return thumbnail
-    }
-}
-#endif
