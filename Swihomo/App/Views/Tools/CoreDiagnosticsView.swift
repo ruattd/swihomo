@@ -312,15 +312,8 @@ struct CoreDiagnosticsView: View {
         memoryTask?.cancel()
         memoryTask = Task {
             do {
-                var skippedInitialZero = false
                 for try await frame in model.memoryFrames() {
                     if Task.isCancelled { break }
-                    // mihomo intentionally emits 0 on its first /memory tick for legacy dashboards.
-                    if frame.inuse == 0 && !skippedInitialZero {
-                        skippedInitialZero = true
-                        continue
-                    }
-                    skippedInitialZero = true
                     currentMemoryBytes = frame.inuse
                     peakMemoryBytes = max(peakMemoryBytes, frame.inuse)
                     let megabytes = Double(frame.inuse) / (1024.0 * 1024.0)
